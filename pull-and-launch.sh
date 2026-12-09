@@ -50,11 +50,11 @@ if [ -z "${VIBEBOOK_IN_NIX_SHELL:-}" ]; then
     fi
     if command -v nix-shell >/dev/null 2>&1 && nix-instantiate --find-file nixpkgs >/dev/null 2>&1; then
       export VIBEBOOK_IN_NIX_SHELL=1
-      exec nix-shell -p git nodejs_22 gcc stdenv.cc.cc.lib --run "bash $(printf '%q' "$0")${ARGS_ESCAPED}"
+      exec nix-shell -p git nodejs_22 gcc stdenv.cc.cc.lib lsof --run "bash $(printf '%q' "$0")${ARGS_ESCAPED}"
     elif command -v nix >/dev/null 2>&1; then
       export VIBEBOOK_IN_NIX_SHELL=1
       exec nix --extra-experimental-features "nix-command flakes" shell \
-        nixpkgs#git nixpkgs#nodejs_22 nixpkgs#gcc nixpkgs#stdenv.cc.cc.lib \
+        nixpkgs#git nixpkgs#nodejs_22 nixpkgs#gcc nixpkgs#stdenv.cc.cc.lib nixpkgs#lsof \
         --command bash "$0" "$@"
     fi
   fi
@@ -113,14 +113,48 @@ export HOST="${HOST:-127.0.0.1}"
 export PORT="${PORT:-3000}"
 APP_URL="http://${HOST}:${PORT}"
 
+stop_existing_on_port() {
+  local port="$1"
+  local pids=""
+  if command -v lsof >/dev/null 2>&1; then
+    pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
+  elif command -v fuser >/dev/null 2>&1; then
+    fuser -k "${port}/tcp" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$pids" ]; then
+    echo "Stopping previous server on port ${port}..."
+    kill $pids >/dev/null 2>&1 || true
+    sleep 0.6
+    # Force-kill any stragglers still holding the port
+    if command -v lsof >/dev/null 2>&1; then
+      pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
+      if [ -n "$pids" ]; then
+        kill -9 $pids >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  pkill -f "tsx server.ts" >/dev/null 2>&1 || true
+
+  # Wait until port is free
+  for _ in $(seq 1 20); do
+    if ! node -e "const net=require('net');const s=net.createConnection({host:'${HOST}',port:${port}});s.on('connect',()=>{s.destroy();process.exit(0)});s.on('error',()=>process.exit(1))" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+}
+
 open_browser() {
   local url="$1"
   if [ "$OPEN_BROWSER" != "1" ]; then
     return 0
   fi
 
-  # Wait briefly until the local server responds
-  for _ in $(seq 1 50); do
+  # Wait briefly until OUR new local server responds
+  for _ in $(seq 1 60); do
+    if [ -n "$SERVER_PID" ] && ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      return 1
+    fi
     if node -e "fetch('${url}/api/library').then(() => process.exit(0)).catch(() => process.exit(1))" >/dev/null 2>&1; then
       break
     fi
@@ -144,10 +178,20 @@ open_browser() {
 SERVER_PID=""
 cleanup() {
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    pkill -P "$SERVER_PID" >/dev/null 2>&1 || true
     kill "$SERVER_PID" 2>/dev/null || true
+  fi
+  if command -v lsof >/dev/null 2>&1; then
+    local leftover
+    leftover="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
+    if [ -n "$leftover" ]; then
+      kill $leftover >/dev/null 2>&1 || true
+    fi
   fi
 }
 trap cleanup EXIT INT TERM
+
+stop_existing_on_port "$PORT"
 
 if [ "$MODE" = "prod" ]; then
   echo "Building VibeBook..."

@@ -22,6 +22,33 @@ import { CropModal } from './components/CropModal';
 
 type WorkspaceTab = 'archive' | 'sequence' | 'studio' | 'print' | 'features';
 
+const HEADER_PALETTE = [
+  'bg-[#DBEAFE] border-[#93C5FD]', // Crisp Sky Blue
+  'bg-[#FEF3C7] border-[#FCD34D]', // Warm Amber
+  'bg-[#D1FAE5] border-[#6EE7B7]', // Mint Emerald
+  'bg-[#FCE7F3] border-[#F9A8D4]', // Rose Tint
+  'bg-[#EDE9FE] border-[#C4B5FD]', // Soft Violet
+  'bg-[#FFEDD5] border-[#FDBA74]', // Warm Peach
+  'bg-[#CFFAFE] border-[#67E8F9]', // Cyan Tint
+  'bg-[#ECFCCB] border-[#BEF264]', // Fresh Lime
+  'bg-[#FFE4E6] border-[#FDA4AF]', // Coral Blush
+];
+
+function pickRandomHeaderColor(): string {
+  try {
+    const prev = window.sessionStorage.getItem('vibebook_header_idx');
+    const prevIdx = prev !== null ? Number(prev) : -1;
+    let idx = Math.floor(Math.random() * HEADER_PALETTE.length);
+    if (HEADER_PALETTE.length > 1 && idx === prevIdx) {
+      idx = (idx + 1 + Math.floor(Math.random() * (HEADER_PALETTE.length - 1))) % HEADER_PALETTE.length;
+    }
+    window.sessionStorage.setItem('vibebook_header_idx', String(idx));
+    return HEADER_PALETTE[idx];
+  } catch {
+    return HEADER_PALETTE[Math.floor(Math.random() * HEADER_PALETTE.length)];
+  }
+}
+
 const FALLBACK_CROP: CropState = {
   x: 0,
   y: 0,
@@ -35,6 +62,7 @@ const FALLBACK_CROP: CropState = {
 };
 
 export default function App() {
+  const [headerColorClass] = useState<string>(() => pickRandomHeaderColor());
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('archive');
   const [library, setLibrary] = useState<LibraryDatabase>({
     version: 1,
@@ -440,7 +468,7 @@ export default function App() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F6F5] text-[#111113]">
       {/* 3-Zone Top Bar Contract */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-6 border-b border-[#E4E4E7] bg-white px-6">
+      <header className={`flex h-14 shrink-0 items-center justify-between gap-6 border-b px-6 transition-colors ${headerColorClass}`}>
         {/* Zone 1: Brand Wordmark + Features tab directly next to it on the left */}
         <div className="flex items-center gap-3 shrink-0">
           <a
