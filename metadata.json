@@ -1,0 +1,6 @@
+{
+  "name": "VibeBook",
+  "description": "Local-first editorial photobook studio for turning personal photograph archives into print-ready photography books.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

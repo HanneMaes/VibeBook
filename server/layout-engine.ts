@@ -1,0 +1,840 @@
+import crypto from 'node:crypto';
+import type {
+  BookProject,
+  BookSpread,
+  CropState,
+  EditorialStyle,
+  HighlightCategory,
+  LayoutProposal,
+  LayoutSuggestion,
+  LibraryPhoto,
+  SpreadPhotoItem,
+} from '../src/types/studio.ts';
+import { DEFAULT_CROP } from './storage.ts';
+
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length < 6) return [128, 128, 128];
+  return [
+    parseInt(clean.slice(0, 2), 16) || 0,
+    parseInt(clean.slice(2, 4), 16) || 0,
+    parseInt(clean.slice(4, 6), 16) || 0,
+  ];
+}
+
+function colorDistance(a: LibraryPhoto, b: LibraryPhoto): number {
+  const cA = hexToRgbTuple(a.dominantColors[0] || '#808080');
+  const cB = hexToRgbTuple(b.dominantColors[0] || '#808080');
+  const rgbDist = Math.hypot(cA[0] - cB[0], cA[1] - cB[1], cA[2] - cB[2]);
+  const lumDist = Math.abs(a.avgLuminance - b.avgLuminance) * 1.4;
+  return rgbDist + lumDist;
+}
+
+function getEffectiveRatio(photo: LibraryPhoto, crop?: CropState): number {
+  const cw = crop?.width ?? 1;
+  const ch = crop?.height ?? 1;
+  return (photo.width * cw) / Math.max(1, photo.height * ch);
+}
+
+function makeItem(
+  photo: LibraryPhoto,
+  project: BookProject,
+  xPct: number,
+  yPct: number,
+  wPct: number,
+  hPct: number,
+  fullBleed = false,
+  zIndex = 1,
+  fullBleedScope?: SpreadPhotoItem['fullBleedScope'],
+  cssClass?: string
+): SpreadPhotoItem {
+  const overrideCrop = project.photoOverrides[photo.id]?.crop;
+  return {
+    id: `it_${crypto.randomUUID().slice(0, 8)}`,
+    photoId: photo.id,
+    xPct: Number(xPct.toFixed(2)),
+    yPct: Number(yPct.toFixed(2)),
+    wPct: Number(wPct.toFixed(2)),
+    hPct: Number(hPct.toFixed(2)),
+    zIndex,
+    rotationDeg: 0,
+    crop: overrideCrop ? { ...overrideCrop } : { ...DEFAULT_CROP },
+    fullBleed,
+    fullBleedScope: fullBleed ? fullBleedScope : undefined,
+    cssClass,
+  };
+}
+
+function fitRectInBox(
+  photo: LibraryPhoto,
+  project: BookProject,
+  boxXPct: number,
+  boxYPct: number,
+  boxWPct: number,
+  boxHPct: number,
+  spreadWMm: number,
+  spreadHMm: number,
+  align: 'center' | 'left' | 'right' = 'center'
+): { x: number; y: number; w: number; h: number } {
+  const boxPhysW = (boxWPct / 100) * spreadWMm;
+  const boxPhysH = (boxHPct / 100) * spreadHMm;
+  const boxRatio = boxPhysW / Math.max(1, boxPhysH);
+  const overrideCrop = project.photoOverrides[photo.id]?.crop;
+  const photoRatio = getEffectiveRatio(photo, overrideCrop);
+
+  let w = boxWPct;
+  let h = boxHPct;
+  if (photoRatio > boxRatio) {
+    const actualPhysH = boxPhysW / Math.max(0.1, photoRatio);
+    h = (actualPhysH / spreadHMm) * 100;
+  } else {
+    const actualPhysW = boxPhysH * photoRatio;
+    w = (actualPhysW / spreadWMm) * 100;
+  }
+
+  let x = boxXPct + (boxWPct - w) / 2;
+  if (align === 'left') x = boxXPct;
+  if (align === 'right') x = boxXPct + (boxWPct - w);
+  const y = boxYPct + (boxHPct - h) / 2;
+  return { x, y, w, h };
+}
+
+/**
+ * Group photographs strictly by folder and sort chronologically within each folder,
+ * ordering folders chronologically by their earliest photograph.
+ */
+function groupByFolderChronological(
+  photos: LibraryPhoto[]
+): Array<{ folder: string; items: LibraryPhoto[] }> {
+  const map = new Map<string, LibraryPhoto[]>();
+  for (const ph of photos) {
+    const key = ph.folderPath || 'Library Root';
+    const arr = map.get(key) || [];
+    arr.push(ph);
+    map.set(key, arr);
+  }
+
+  const groups: Array<{ folder: string; earliest: string; items: LibraryPhoto[] }> = [];
+  for (const [folder, list] of map.entries()) {
+    const sorted = [...list].sort((a, b) => {
+      const tCmp = a.sortTimestamp.localeCompare(b.sortTimestamp);
+      if (tCmp !== 0) return tCmp;
+      return a.filename.localeCompare(b.filename);
+    });
+    groups.push({
+      folder,
+      earliest: sorted[0]?.sortTimestamp || '',
+      items: sorted,
+    });
+  }
+
+  groups.sort((a, b) => {
+    const tCmp = a.earliest.localeCompare(b.earliest);
+    if (tCmp !== 0) return tCmp;
+    return a.folder.localeCompare(b.folder);
+  });
+
+  return groups.map(({ folder, items }) => ({ folder, items }));
+}
+
+/**
+ * Guarantee that no 2-page spread ever leaves its left or right page blank.
+ * Any spread with items on only one half is converted to a clean single page.
+ */
+function sanitizeSpreadsNoBlankFacingPages(spreads: BookSpread[]): BookSpread[] {
+  return spreads.map((sp, idx) => {
+    if (sp.kind !== 'spread' || sp.items.length === 0) {
+      return { ...sp, index: idx };
+    }
+    const leftUsed = sp.items.some((it) => it.xPct < 49.5);
+    const rightUsed = sp.items.some((it) => it.xPct + it.wPct > 50.5);
+
+    if (leftUsed && rightUsed) {
+      return { ...sp, index: idx };
+    }
+
+    // Only one half of the 2-page spread was filled -> convert to single page cleanly
+    if (leftUsed && !rightUsed) {
+      return {
+        ...sp,
+        index: idx,
+        kind: 'single-left',
+        items: sp.items.map((it) => ({
+          ...it,
+          xPct: Number((it.xPct * 2).toFixed(2)),
+          wPct: Number(Math.min(100, it.wPct * 2).toFixed(2)),
+          fullBleedScope: it.fullBleed ? 'single-page' : undefined,
+        })),
+      };
+    }
+
+    return {
+      ...sp,
+      index: idx,
+      kind: 'single-right',
+      items: sp.items.map((it) => ({
+        ...it,
+        xPct: Number(((it.xPct - 50) * 2).toFixed(2)),
+        wPct: Number(Math.min(100, it.wPct * 2).toFixed(2)),
+        fullBleedScope: it.fullBleed ? 'single-page' : undefined,
+      })),
+    };
+  });
+}
+
+/**
+ * Primary book layout generator: strictly chronological while keeping folders separated.
+ * - "Spreads" (hero priority) get full 2-page double spreads.
+ * - "Favourite" photos always receive their own dedicated solo page paired with a companion on the facing page (never leaving an empty page).
+ */
+export function generateChronologicalFolderBook(
+  project: BookProject,
+  photos: LibraryPhoto[],
+  customDirectionNote?: string
+): BookSpread[] {
+  if (photos.length === 0) {
+    throw new Error('Select at least one online photograph before generating a layout.');
+  }
+
+  const groups = groupByFolderChronological(photos);
+  const { widthMm, heightMm } = project.format;
+  const spreadWMm = widthMm * 2;
+  const {
+    maxPhotosPerPage,
+    preferSinglePhotoPages,
+    allowDoublePageSpreads,
+    allowFullBleed,
+    allowAsymmetry,
+  } = project.designGuidance;
+
+  const spreads: BookSpread[] = [];
+
+  groups.forEach((group, groupIdx) => {
+    const list = group.items;
+    let cursor = 0;
+
+    // Opening plate of the very first folder starts as a clean single-right plate
+    if (groupIdx === 0 && list.length > 0) {
+      const opener = list[cursor++];
+      const isSpreadHero = opener.priority === 'hero' && allowDoublePageSpreads;
+      if (isSpreadHero) {
+        // If user marked the very first image as Spreads, give it a full 2-page opening spread
+        const rect = allowFullBleed
+          ? { x: 0, y: 0, w: 100, h: 100 }
+          : fitRectInBox(opener, project, 12, 10, 76, 80, spreadWMm, heightMm, 'center');
+        spreads.push({
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: spreads.length,
+          kind: 'spread',
+          title: `${group.folder} · Opening Spread`,
+          chapter: group.folder,
+          editorialRationale: 'Opening 2-page spread anchored by a Spreads-prioritised photograph.',
+          items: [
+            makeItem(
+              opener,
+              project,
+              rect.x,
+              rect.y,
+              rect.w,
+              rect.h,
+              allowFullBleed,
+              1,
+              allowFullBleed ? 'spread' : undefined
+            ),
+          ],
+        });
+      } else {
+        const useBleed = allowFullBleed && opener.favourite;
+        const rect = useBleed
+          ? { x: 0, y: 0, w: 100, h: 100 }
+          : fitRectInBox(opener, project, 11, 11, 78, 78, widthMm, heightMm, 'center');
+        spreads.push({
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: spreads.length,
+          kind: 'single-right',
+          title: `${group.folder} · Opening Plate`,
+          chapter: group.folder,
+          editorialRationale: opener.favourite
+            ? 'Opening solo page featuring a Favourite photograph.'
+            : 'Opening plate introducing the first folder chronologically.',
+          items: [
+            makeItem(
+              opener,
+              project,
+              rect.x,
+              rect.y,
+              rect.w,
+              rect.h,
+              useBleed,
+              1,
+              useBleed ? 'single-page' : undefined
+            ),
+          ],
+        });
+      }
+    }
+
+    let localStep = 0;
+    while (cursor < list.length) {
+      const remaining = list.length - cursor;
+      const current = list[cursor];
+      const next = list[cursor + 1];
+      const isSpreadMark = current.priority === 'hero';
+      const isWide = getEffectiveRatio(current, project.photoOverrides[current.id]?.crop) >= 1.25;
+
+      // Case 1: Photo marked "Spreads" -> Full 2-page spread
+      if (isSpreadMark && allowDoublePageSpreads) {
+        cursor++;
+        const rect = allowFullBleed
+          ? { x: 0, y: 0, w: 100, h: 100 }
+          : fitRectInBox(current, project, 12, 10, 76, 80, spreadWMm, heightMm, 'center');
+        spreads.push({
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: spreads.length,
+          kind: 'spread',
+          title: `${group.folder} · Double Spread`,
+          chapter: group.folder,
+          editorialRationale: 'Full 2-page spread for a Spreads-prioritised photograph.',
+          items: [
+            makeItem(
+              current,
+              project,
+              rect.x,
+              rect.y,
+              rect.w,
+              rect.h,
+              allowFullBleed,
+              1,
+              allowFullBleed ? 'spread' : undefined
+            ),
+          ],
+        });
+        localStep++;
+        continue;
+      }
+
+      // Case 2: Only 1 photo remains in this folder -> never leave half a 2-page spread empty!
+      if (remaining === 1) {
+        cursor++;
+        if (isWide && allowDoublePageSpreads && allowFullBleed) {
+          spreads.push({
+            id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+            index: spreads.length,
+            kind: 'spread',
+            title: `${group.folder} · Closing Spread`,
+            chapter: group.folder,
+            editorialRationale: 'Panoramic closing 2-page spread ending the folder sequence.',
+            items: [makeItem(current, project, 0, 0, 100, 100, true, 1, 'spread')],
+          });
+        } else {
+          const useBleed = allowFullBleed && current.favourite;
+          const rect = useBleed
+            ? { x: 0, y: 0, w: 100, h: 100 }
+            : fitRectInBox(current, project, 11, 11, 78, 78, widthMm, heightMm, 'center');
+          spreads.push({
+            id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+            index: spreads.length,
+            kind: 'single-left',
+            title: `${group.folder} · Closing Plate`,
+            chapter: group.folder,
+            editorialRationale: 'Single-page plate completing the folder cleanly with no blank page.',
+            items: [
+              makeItem(
+                current,
+                project,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                useBleed,
+                1,
+                useBleed ? 'single-page' : undefined
+              ),
+            ],
+          });
+        }
+        localStep++;
+        continue;
+      }
+
+      // Case 3: If either current or next is a Favourite (or Spreads), keep each on its own solo page (1 per page, 2 per spread)
+      const currentFav = current.favourite || current.priority === 'hero';
+      const nextFav = next ? next.favourite || next.priority === 'hero' : false;
+
+      // Wait: if the NEXT photo is marked "Spreads", don't trap it on a half-page unless current needs a partner and no other photos follow;
+      // actually if current is Favourite and next is Spreads, give current a clean single page so next gets its 2-page spread!
+      if (next && next.priority === 'hero' && allowDoublePageSpreads) {
+        cursor++;
+        const useBleed = allowFullBleed && current.favourite;
+        const rect = useBleed
+          ? { x: 0, y: 0, w: 100, h: 100 }
+          : fitRectInBox(current, project, 11, 11, 78, 78, widthMm, heightMm, 'center');
+        spreads.push({
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: spreads.length,
+          kind: 'single-right',
+          title: `${group.folder} · Solo Plate`,
+          chapter: group.folder,
+          editorialRationale: 'Solo page preceding a full 2-page spread.',
+          items: [
+            makeItem(
+              current,
+              project,
+              rect.x,
+              rect.y,
+              rect.w,
+              rect.h,
+              useBleed,
+              1,
+              useBleed ? 'single-page' : undefined
+            ),
+          ],
+        });
+        localStep++;
+        continue;
+      }
+
+      // Case 4: Standard 2-page spread inside this folder
+      const allowMulti =
+        !currentFav &&
+        !nextFav &&
+        !preferSinglePhotoPages &&
+        maxPhotosPerPage >= 2 &&
+        remaining >= 3 &&
+        localStep % 3 === 2;
+
+      const takeCount = allowMulti ? Math.min(remaining, Math.min(4, maxPhotosPerPage + 1)) : 2;
+      const batch = list.slice(cursor, cursor + takeCount);
+      cursor += batch.length;
+
+      const items: SpreadPhotoItem[] = [];
+      let rationale = '';
+
+      if (batch.length === 2) {
+        const [p1, p2] = batch;
+        if ((p1.favourite || p2.favourite) && allowFullBleed && localStep % 2 === 0) {
+          if (p1.favourite) {
+            items.push(makeItem(p1, project, 0, 0, 50, 100, true, 1, 'left-page'));
+            const r2 = fitRectInBox(p2, project, 57, 14, 36, 72, spreadWMm, heightMm, 'center');
+            items.push(makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2));
+            rationale = 'Favourite photo on a dedicated full-bleed solo page paired with a facing photo.';
+          } else {
+            const r1 = fitRectInBox(p1, project, 7, 14, 36, 72, spreadWMm, heightMm, 'center');
+            items.push(makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1));
+            items.push(makeItem(p2, project, 50, 0, 50, 100, true, 2, 'right-page'));
+            rationale = 'Framed photo paired with a Favourite full-bleed solo page.';
+          }
+        } else if (allowAsymmetry && localStep % 3 === 1) {
+          const r1 = fitRectInBox(p1, project, 5, 10, 40, 80, spreadWMm, heightMm, 'left');
+          const r2 = fitRectInBox(p2, project, 58, 22, 33, 56, spreadWMm, heightMm, 'right');
+          items.push(makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1));
+          items.push(makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2));
+          rationale = 'Chronological pairing with asymmetrical scale contrast.';
+        } else {
+          const r1 = fitRectInBox(p1, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+          const r2 = fitRectInBox(p2, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+          items.push(makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1));
+          items.push(makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2));
+          rationale =
+            p1.favourite || p2.favourite
+              ? 'Favourite solo page paired with the next chronological photograph in this folder.'
+              : 'Chronological facing diptych within folder.';
+        }
+      } else {
+        const boxes =
+          batch.length === 3
+            ? [
+                { x: 5, y: 10, w: 40, h: 80 },
+                { x: 54, y: 10, w: 38, h: 37 },
+                { x: 60, y: 52, w: 32, h: 38 },
+              ]
+            : [
+                { x: 5, y: 10, w: 19, h: 38 },
+                { x: 26, y: 18, w: 19, h: 34 },
+                { x: 8, y: 54, w: 36, h: 36 },
+                { x: 55, y: 12, w: 39, h: 76 },
+              ];
+        batch.forEach((ph, idx) => {
+          const b = boxes[idx] || boxes[boxes.length - 1];
+          const r = fitRectInBox(ph, project, b.x, b.y, b.w, b.h, spreadWMm, heightMm, 'center');
+          items.push(makeItem(ph, project, r.x, r.y, r.w, r.h, false, idx + 1));
+        });
+        rationale = `Chronological ${batch.length}-photo sequence within ${group.folder}.`;
+      }
+
+      spreads.push({
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: spreads.length,
+        kind: 'spread',
+        title: `${group.folder} · Spread ${localStep + 1}`,
+        chapter: group.folder,
+        editorialRationale: customDirectionNote ? `${rationale} (${customDirectionNote})` : rationale,
+        items,
+      });
+      localStep++;
+    }
+  });
+
+  return sanitizeSpreadsNoBlankFacingPages(spreads);
+}
+
+/**
+ * Generates ONLY the strongest, highest-scoring creative highlight suggestions
+ * across the 6 requested categories so the user can choose which to include.
+ */
+export function generateCuratedSuggestions(
+  project: BookProject,
+  photos: LibraryPhoto[]
+): LayoutSuggestion[] {
+  if (photos.length === 0) return [];
+  const groups = groupByFolderChronological(photos);
+  const { widthMm, heightMm } = project.format;
+  const spreadWMm = widthMm * 2;
+  const candidates: LayoutSuggestion[] = [];
+
+  const addCandidate = (s: LayoutSuggestion) => {
+    const fixed = sanitizeSpreadsNoBlankFacingPages([s.spread])[0];
+    candidates.push({ ...s, spread: fixed });
+  };
+
+  // 1. Double-Page Spreads (highest resolution wide/panoramic or Spreads-marked photos)
+  const spreadPicks = photos
+    .map((ph) => {
+      const ratio = getEffectiveRatio(ph, project.photoOverrides[ph.id]?.crop);
+      const isHero = ph.priority === 'hero';
+      const minDim = Math.min(ph.width, ph.height);
+      let score = 0;
+      if (isHero) score += 45;
+      if (ratio >= 1.35) score += 30;
+      else if (ratio >= 1.15) score += 16;
+      if (ph.width >= 2400) score += 22;
+      else if (ph.width >= 1500) score += 14;
+      if (minDim < 700) score -= 25;
+      return { ph, ratio, score };
+    })
+    .filter((x) => x.score >= 58)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  for (const { ph, ratio, score } of spreadPicks) {
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'double-page-spread',
+      title: `${ph.filename} — Panoramic Double Spread`,
+      reason:
+        ph.priority === 'hero'
+          ? `Marked as Spreads · ${ph.width}×${ph.height}px (${ratio.toFixed(2)} aspect) fills both pages seamlessly.`
+          : `Wide framing (${ratio.toFixed(2)} aspect) & high resolution (${ph.width}×${ph.height}px) suits a full 2-page spread.`,
+      score: Math.min(99, score),
+      anchorFolder: ph.folderPath || 'Library Root',
+      anchorTimestamp: ph.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: `${ph.folderPath || 'Spread'} · Double Spread`,
+        chapter: ph.folderPath || undefined,
+        editorialRationale: 'Curated double-page full-bleed spread.',
+        items: [makeItem(ph, project, 0, 0, 100, 100, true, 1, 'spread')],
+      },
+    });
+  }
+
+  // Per-folder pair/group analysis so suggestions respect folder context cleanly
+  const colorPairs: Array<{ a: LibraryPhoto; b: LibraryPhoto; dist: number; score: number }> = [];
+  const contrastPairs: Array<{ a: LibraryPhoto; b: LibraryPhoto; lumDiff: number; score: number }> = [];
+  const asymPairs: Array<{ a: LibraryPhoto; b: LibraryPhoto; ratioDiff: number; score: number }> = [];
+  const experimentalList: Array<{ ph: LibraryPhoto[]; mode: 'dark-solo' | 'overlap-trio'; score: number }> = [];
+
+  for (const group of groups) {
+    const list = group.items;
+
+    // Pairwise analysis inside folder (capped window for fast O(N) on huge libraries)
+    const sample = list.slice(0, 80);
+    for (let i = 0; i < sample.length; i++) {
+      for (let j = i + 1; j < Math.min(sample.length, i + 18); j++) {
+        const a = sample[i];
+        const b = sample[j];
+        const dist = colorDistance(a, b);
+        const lumDiff = Math.abs(a.avgLuminance - b.avgLuminance);
+        const rA = getEffectiveRatio(a, project.photoOverrides[a.id]?.crop);
+        const rB = getEffectiveRatio(b, project.photoOverrides[b.id]?.crop);
+        const ratioDiff = Math.abs(rA - rB);
+
+        // Color relationship candidate
+        if (dist <= 65 && (a.colorTemperature === b.colorTemperature || dist <= 40)) {
+          const score = Math.round(Math.max(70, Math.min(98, 102 - dist * 0.5)));
+          colorPairs.push({ a, b, dist, score });
+        }
+
+        // Contrasting pictures candidate
+        const tempClash =
+          (a.colorTemperature === 'warm' && b.colorTemperature === 'cool') ||
+          (a.colorTemperature === 'cool' && b.colorTemperature === 'warm');
+        if (lumDiff >= 26 || (tempClash && dist >= 110)) {
+          const score = Math.round(
+            Math.min(98, 52 + lumDiff * 0.75 + (tempClash ? 18 : 0) + Math.min(16, dist / 18))
+          );
+          if (score >= 76) {
+            contrastPairs.push({ a, b, lumDiff, score });
+          }
+        }
+
+        // Asymmetrical candidate (distinct aspect ratios + cohesive tone)
+        if (ratioDiff >= 0.42 && dist <= 130) {
+          const score = Math.round(Math.min(97, 68 + ratioDiff * 24 - dist * 0.1));
+          if (score >= 76) {
+            asymPairs.push({ a, b, ratioDiff, score });
+          }
+        }
+      }
+    }
+
+    // Collage with LOTS of small pictures (8–12 photos from same folder)
+    if (list.length >= 8) {
+      const batch = list.slice(0, Math.min(12, list.length));
+      const cols = batch.length >= 10 ? 4 : 4;
+      const rows = Math.ceil(batch.length / cols);
+      const padX = 5;
+      const padY = 8;
+      const gapX = 2.2;
+      const gapY = 3.5;
+      const cellW = (100 - padX * 2 - gapX * (cols - 1)) / cols;
+      const cellH = (100 - padY * 2 - gapY * (rows - 1)) / rows;
+
+      const items: SpreadPhotoItem[] = batch.map((ph, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const bx = padX + col * (cellW + gapX);
+        const by = padY + row * (cellH + gapY);
+        const r = fitRectInBox(ph, project, bx, by, cellW, cellH, spreadWMm, heightMm, 'center');
+        return makeItem(ph, project, r.x, r.y, r.w, r.h, false, idx + 1);
+      });
+
+      const score = Math.min(96, 76 + batch.length);
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'collage',
+        title: `${group.folder} · ${batch.length}-Photo Mosaic Spread`,
+        reason: `${batch.length} chronological moments from "${group.folder}" arranged cleanly as a small-picture grid.`,
+        score,
+        anchorFolder: group.folder,
+        anchorTimestamp: batch[0].sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: `${group.folder} · Mosaic (${batch.length})`,
+          chapter: group.folder,
+          editorialRationale: `Collage spread showcasing ${batch.length} small photographs together.`,
+          items,
+        },
+      });
+    }
+
+    // Experimental: dark dramatic gallery plates or layered overlapping trio
+    const darkPhotos = list.filter((p) => p.avgLuminance <= 36);
+    if (darkPhotos.length >= 2) {
+      const pair = darkPhotos.slice(0, 2);
+      const score = Math.round(Math.min(95, 80 + (36 - pair[0].avgLuminance) * 0.4));
+      experimentalList.push({ ph: pair, mode: 'dark-solo', score });
+    } else if (list.length >= 3) {
+      const trio = list.slice(0, 3);
+      const lSpread = Math.max(...trio.map((p) => p.avgLuminance)) - Math.min(...trio.map((p) => p.avgLuminance));
+      if (lSpread >= 25) {
+        experimentalList.push({ ph: trio, mode: 'overlap-trio', score: Math.min(92, Math.round(70 + lSpread * 0.45)) });
+      }
+    }
+  }
+
+  // Pick top 2 non-overlapping Color Relationships
+  const usedColorIds = new Set<string>();
+  for (const pair of colorPairs.sort((x, y) => y.score - x.score)) {
+    if (usedColorIds.has(pair.a.id) || usedColorIds.has(pair.b.id)) continue;
+    usedColorIds.add(pair.a.id);
+    usedColorIds.add(pair.b.id);
+    const r1 = fitRectInBox(pair.a, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(pair.b, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'color-relationships',
+      title: `Colour Harmony · ${pair.a.filename} + ${pair.b.filename}`,
+      reason: `Shared ${pair.a.colorTemperature} tonal palette (${pair.a.dominantColors[0] || ''} & ${pair.b.dominantColors[0] || ''}) creates strong facing dialogue.`,
+      score: pair.score,
+      anchorFolder: pair.a.folderPath || 'Library Root',
+      anchorTimestamp: pair.a.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Colour Harmony Diptych',
+        chapter: pair.a.folderPath || undefined,
+        editorialRationale: 'Facing diptych curated for colour harmony.',
+        items: [
+          makeItem(pair.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(pair.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+        ],
+      },
+    });
+    if (usedColorIds.size >= 4) break;
+  }
+
+  // Pick top 2 Contrasting Pictures
+  const usedContrastIds = new Set<string>();
+  for (const pair of contrastPairs.sort((x, y) => y.score - x.score)) {
+    if (usedContrastIds.has(pair.a.id) || usedContrastIds.has(pair.b.id)) continue;
+    usedContrastIds.add(pair.a.id);
+    usedContrastIds.add(pair.b.id);
+    const r1 = fitRectInBox(pair.a, project, 5, 11, 40, 78, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(pair.b, project, 55, 11, 40, 78, spreadWMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'contrasting',
+      title: `High Contrast · ${pair.a.filename} vs ${pair.b.filename}`,
+      reason: `Strong ${pair.lumDiff}% brightness & ${pair.a.colorTemperature}/${pair.b.colorTemperature} tone contrast across facing pages.`,
+      score: pair.score,
+      anchorFolder: pair.a.folderPath || 'Library Root',
+      anchorTimestamp: pair.a.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Contrasting Diptych',
+        chapter: pair.a.folderPath || undefined,
+        editorialRationale: 'Curated light-and-tone contrasting spread.',
+        items: [
+          makeItem(pair.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(pair.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+        ],
+      },
+    });
+    if (usedContrastIds.size >= 4) break;
+  }
+
+  // Pick top 2 Asymmetrical spreads
+  const usedAsymIds = new Set<string>();
+  for (const pair of asymPairs.sort((x, y) => y.score - x.score)) {
+    if (usedAsymIds.has(pair.a.id) || usedAsymIds.has(pair.b.id)) continue;
+    usedAsymIds.add(pair.a.id);
+    usedAsymIds.add(pair.b.id);
+    const r1 = fitRectInBox(pair.a, project, 4, 8, 42, 84, spreadWMm, heightMm, 'left');
+    const r2 = fitRectInBox(pair.b, project, 60, 28, 30, 48, spreadWMm, heightMm, 'right');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'asymmetrical',
+      title: `Asymmetric Scale · ${pair.a.filename} + ${pair.b.filename}`,
+      reason: `Strong shape contrast between anchor plate and quiet inset creates editorial tension and breathing room.`,
+      score: pair.score,
+      anchorFolder: pair.a.folderPath || 'Library Root',
+      anchorTimestamp: pair.a.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Asymmetric Composition',
+        chapter: pair.a.folderPath || undefined,
+        editorialRationale: 'Curated asymmetrical two-page scale contrast.',
+        items: [
+          makeItem(pair.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(pair.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+        ],
+      },
+    });
+    if (usedAsymIds.size >= 4) break;
+  }
+
+  // Pick top 2 Experimental spreads
+  for (const exp of experimentalList.sort((a, b) => b.score - a.score).slice(0, 2)) {
+    if (exp.mode === 'dark-solo') {
+      const [p1, p2] = exp.ph;
+      const r2 = fitRectInBox(p2, project, 58, 22, 32, 56, spreadWMm, heightMm, 'center');
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'experimental',
+        title: `Nocturne Dark Page · ${p1.folderPath || p1.filename}`,
+        reason: `Low-key dark tones pair with a charcoal gallery spread and dramatic scale shift.`,
+        score: exp.score,
+        anchorFolder: p1.folderPath || 'Library Root',
+        anchorTimestamp: p1.sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: 'Experimental Dark Spread',
+          chapter: p1.folderPath || undefined,
+          editorialRationale: 'Experimental dark gallery composition.',
+          spreadOverrides: { backgroundColor: '#121214', cssClass: 'page-dark' },
+          items: [
+            makeItem(p1, project, 0, 0, 50, 100, true, 1, 'left-page'),
+            makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+          ],
+        },
+      });
+    } else {
+      const [p1, p2, p3] = exp.ph;
+      const r1 = fitRectInBox(p1, project, 4, 10, 44, 78, spreadWMm, heightMm, 'left');
+      const r2 = fitRectInBox(p2, project, 36, 46, 26, 42, spreadWMm, heightMm, 'center');
+      const r3 = fitRectInBox(p3, project, 63, 12, 32, 60, spreadWMm, heightMm, 'right');
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'experimental',
+        title: `Cross-Gutter Trio · ${p1.folderPath || p1.filename}`,
+        reason: `Overlapping cross-gutter rhythm breaks standard margins with dynamic visual layering.`,
+        score: exp.score,
+        anchorFolder: p1.folderPath || 'Library Root',
+        anchorTimestamp: p1.sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: 'Experimental Cross-Gutter',
+          chapter: p1.folderPath || undefined,
+          editorialRationale: 'Experimental layered cross-gutter triptych.',
+          items: [
+            makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+            makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 3),
+            makeItem(p3, project, r3.x, r3.y, r3.w, r3.h, false, 2),
+          ],
+        },
+      });
+    }
+  }
+
+  return candidates.sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Compatibility wrapper returning the chronological folder-separated layout
+ * along with curated highlight suggestions.
+ */
+export function generateBookLayoutProposal(params: {
+  project: BookProject;
+  photos: LibraryPhoto[];
+  editorialStyle?: EditorialStyle;
+  customDirectionNote?: string;
+  targetSpreadIndices?: number[];
+}): { proposal: LayoutProposal; suggestions: LayoutSuggestion[] } {
+  const { project, photos, customDirectionNote, targetSpreadIndices } = params;
+  const spreads = generateChronologicalFolderBook(project, photos, customDirectionNote);
+  const suggestions = generateCuratedSuggestions(project, photos);
+
+  const finalSpreads =
+    Array.isArray(targetSpreadIndices) && targetSpreadIndices.length > 0
+      ? spreads.slice(0, Math.max(spreads.length, Math.max(...targetSpreadIndices) + 1))
+      : spreads;
+
+  const proposal: LayoutProposal = {
+    id: `prop_${crypto.randomUUID().slice(0, 8)}`,
+    name: 'Chronological by Folder',
+    editorialStyle: 'chronological',
+    summary:
+      customDirectionNote ||
+      `Chronological layout across ${finalSpreads.length} spreads keeping folders separated, with ${suggestions.length} curated layout highlights.`,
+    pacingNotes:
+      'Folders stay separated in chronological order; Favourites receive solo pages and Spreads-marked images fill 2-page spreads.',
+    createdAt: new Date().toISOString(),
+    spreads: finalSpreads,
+  };
+
+  return { proposal, suggestions };
+}

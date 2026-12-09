@@ -1,0 +1,2828 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Code2,
+  Copy,
+  Crop,
+  Eye,
+  LayoutGrid,
+  Lock,
+  Maximize2,
+  Minimize2,
+  Palette,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Star,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
+import type {
+  BookProject,
+  BookSpread,
+  CropState,
+  LibraryPhoto,
+  SpreadPhotoItem,
+  VisualStylePreset,
+} from '../types/studio';
+import { scopeBookCss } from '../lib/cssScoper';
+
+interface BookStudioViewProps {
+  project: BookProject;
+  defaultCss: string;
+  photosMap: Record<string, LibraryPhoto>;
+  activeSpreadIndex: number;
+  onChangeSpreadIndex: (index: number) => void;
+  onUpdateProject: (updated: BookProject) => void;
+  onOpenCropForItem: (spreadId: string, item: SpreadPhotoItem) => void;
+  onRegenerateSpread: (spreadIndex: number) => Promise<void>;
+}
+
+const DEFAULT_ITEM_CROP: CropState = {
+  x: 0,
+  y: 0,
+  width: 1,
+  height: 1,
+  aspectRatioPreset: 'original',
+  rotation: 0,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
+const VISUAL_PRESETS: Array<{
+  id: VisualStylePreset;
+  label: string;
+  bg: string;
+  text: string;
+  frameEnabled: boolean;
+  frameWidthPx: number;
+  frameColor: string;
+  marginMm: number;
+  gapMm: number;
+}> = [
+  {
+    id: 'archival-white',
+    label: 'Archival White',
+    bg: '#FFFFFF',
+    text: '#111113',
+    frameEnabled: false,
+    frameWidthPx: 0,
+    frameColor: '#FFFFFF',
+    marginMm: 18,
+    gapMm: 8,
+  },
+  {
+    id: 'warm-linen',
+    label: 'Warm Linen',
+    bg: '#F4F1EA',
+    text: '#1C1B18',
+    frameEnabled: true,
+    frameWidthPx: 6,
+    frameColor: '#FFFFFF',
+    marginMm: 20,
+    gapMm: 10,
+  },
+  {
+    id: 'dark-gallery',
+    label: 'Dark Gallery',
+    bg: '#121214',
+    text: '#F4F4F2',
+    frameEnabled: true,
+    frameWidthPx: 1,
+    frameColor: '#3F3F46',
+    marginMm: 18,
+    gapMm: 8,
+  },
+  {
+    id: 'swiss-grid',
+    label: 'Swiss Grid',
+    bg: '#FAFAFA',
+    text: '#111113',
+    frameEnabled: true,
+    frameWidthPx: 1,
+    frameColor: '#111113',
+    marginMm: 14,
+    gapMm: 6,
+  },
+  {
+    id: 'raw-bleed',
+    label: 'Raw Bleed',
+    bg: '#FFFFFF',
+    text: '#111113',
+    frameEnabled: false,
+    frameWidthPx: 0,
+    frameColor: '#FFFFFF',
+    marginMm: 0,
+    gapMm: 0,
+  },
+];
+
+function getCroppedPhotoRatio(
+  photo: LibraryPhoto | undefined,
+  crop: CropState | undefined,
+  rotationDeg = 0
+): number {
+  if (!photo) return 1.5;
+  const cw = crop?.width ?? 1;
+  const ch = crop?.height ?? 1;
+  const base = (photo.width * cw) / Math.max(1, photo.height * ch);
+  const rotSwap = Math.abs(rotationDeg) % 180 === 90;
+  return rotSwap ? 1 / Math.max(0.05, base) : Math.max(0.05, base);
+}
+
+function fitProportionalRect(
+  photo: LibraryPhoto | undefined,
+  crop: CropState | undefined,
+  rotationDeg: number,
+  boxXPct: number,
+  boxYPct: number,
+  boxWPct: number,
+  boxHPct: number,
+  spreadWMm: number,
+  spreadHMm: number,
+  align: 'center' | 'left' | 'right' = 'center'
+): { xPct: number; yPct: number; wPct: number; hPct: number } {
+  const boxPhysW = (boxWPct / 100) * spreadWMm;
+  const boxPhysH = (boxHPct / 100) * spreadHMm;
+  const boxRatio = boxPhysW / Math.max(1, boxPhysH);
+  const photoRatio = getCroppedPhotoRatio(photo, crop, rotationDeg);
+
+  let wPct = boxWPct;
+  let hPct = boxHPct;
+  if (photoRatio > boxRatio) {
+    const actualPhysH = boxPhysW / Math.max(0.05, photoRatio);
+    hPct = (actualPhysH / spreadHMm) * 100;
+  } else {
+    const actualPhysW = boxPhysH * photoRatio;
+    wPct = (actualPhysW / spreadWMm) * 100;
+  }
+
+  let xPct = boxXPct + (boxWPct - wPct) / 2;
+  if (align === 'left') xPct = boxXPct;
+  if (align === 'right') xPct = boxXPct + (boxWPct - wPct);
+  const yPct = boxYPct + (boxHPct - hPct) / 2;
+
+  return {
+    xPct: Number(xPct.toFixed(2)),
+    yPct: Number(yPct.toFixed(2)),
+    wPct: Number(wPct.toFixed(2)),
+    hPct: Number(hPct.toFixed(2)),
+  };
+}
+
+function getEffectiveBleedScope(
+  item: SpreadPhotoItem,
+  spreadKind: BookSpread['kind']
+): 'off' | 'left-page' | 'right-page' | 'single-page' | 'spread' {
+  if (!item.fullBleed) return 'off';
+  if (item.fullBleedScope) return item.fullBleedScope;
+  if (spreadKind !== 'spread') return 'single-page';
+  if (item.wPct >= 90) return 'spread';
+  return item.xPct + item.wPct / 2 < 50 ? 'left-page' : 'right-page';
+}
+
+function computeCroppedImgLayout(
+  photo: LibraryPhoto,
+  crop: CropState,
+  frameWPct: number,
+  frameHPct: number,
+  spreadWMm: number,
+  spreadHMm: number
+): React.CSSProperties {
+  const framePhysW = Math.max(0.1, (frameWPct / 100) * spreadWMm);
+  const framePhysH = Math.max(0.1, (frameHPct / 100) * spreadHMm);
+  const frameRatio = framePhysW / framePhysH;
+
+  const cx = Math.max(0, Math.min(0.99, crop.x ?? 0));
+  const cy = Math.max(0, Math.min(0.99, crop.y ?? 0));
+  const cw = Math.max(0.01, Math.min(1 - cx, crop.width ?? 1));
+  const ch = Math.max(0.01, Math.min(1 - cy, crop.height ?? 1));
+  const scale = Math.max(1, crop.scale || 1);
+
+  const cropRatio = (photo.width * cw) / Math.max(1, photo.height * ch);
+
+  let cropBoxW = 100 * scale;
+  let cropBoxH = 100 * scale;
+  if (cropRatio > frameRatio) {
+    cropBoxH = 100 * scale;
+    cropBoxW = (cropRatio / frameRatio) * 100 * scale;
+  } else {
+    cropBoxW = 100 * scale;
+    cropBoxH = (frameRatio / cropRatio) * 100 * scale;
+  }
+
+  const imgW = cropBoxW / cw;
+  const imgH = cropBoxH / ch;
+  const cropCenterX = cx + cw / 2;
+  const cropCenterY = cy + ch / 2;
+  const left = 50 - cropCenterX * imgW;
+  const top = 50 - cropCenterY * imgH;
+
+  return {
+    position: 'absolute',
+    left: `${left}%`,
+    top: `${top}%`,
+    width: `${imgW}%`,
+    height: `${imgH}%`,
+    maxWidth: 'none',
+    maxHeight: 'none',
+    transform: crop.rotation ? `rotate(${crop.rotation}deg)` : undefined,
+    transformOrigin: 'center center',
+  };
+}
+
+type CrossMoveTarget =
+  | { type: 'spread'; spreadId: string; spreadIndex: number; clientX: number; clientY: number }
+  | { type: 'insert'; insertIdx: number; kind: 'single-right' | 'spread' };
+
+export const BookStudioView: React.FC<BookStudioViewProps> = ({
+  project,
+  defaultCss,
+  photosMap,
+  activeSpreadIndex,
+  onChangeSpreadIndex,
+  onUpdateProject,
+  onOpenCropForItem,
+  onRegenerateSpread,
+}) => {
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'design' | 'css'>('design');
+  const [showGuides, setShowGuides] = useState(true);
+  const [regenerating, setRegenerating] = useState(false);
+  const [confirmRegenManual, setConfirmRegenManual] = useState(false);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
+  const [isMovingPlacedItem, setIsMovingPlacedItem] = useState(false);
+  const [dropInsertIdx, setDropInsertIdx] = useState<number | null>(null);
+  const [dropEndKind, setDropEndKind] = useState<'single-right' | 'spread' | null>(null);
+  const [dropSpreadIdx, setDropSpreadIdx] = useState<number | null>(null);
+  const [crossMoveTarget, setCrossMoveTarget] = useState<CrossMoveTarget | null>(null);
+  const [visibleSpreadIds, setVisibleSpreadIds] = useState<Record<string, boolean>>({});
+
+  const stageScrollRef = useRef<HTMLDivElement>(null);
+  const spreadCanvasRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const spreadBlockRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const betweenSlotRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const endSlotRefs = useRef<{ page: HTMLDivElement | null; spread: HTMLDivElement | null }>({
+    page: null,
+    spread: null,
+  });
+
+  const dragItemRef = useRef<{
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'e' | 'w' | 'n' | 's';
+    sourceSpreadId: string;
+    sourceSpreadIndex: number;
+    itemId: string;
+    startX: number;
+    startY: number;
+    orig: { xPct: number; yPct: number; wPct: number; hPct: number };
+    aspectRatio: number;
+    fullBleed: boolean;
+    spreadWMm: number;
+    spreadHMm: number;
+  } | null>(null);
+
+  const crossMoveTargetRef = useRef<CrossMoveTarget | null>(null);
+  crossMoveTargetRef.current = crossMoveTarget;
+
+  const spreads = project.spreads;
+  const activeSpread = spreads[activeSpreadIndex] || spreads[0];
+  const selectedItem = activeSpread?.items.find((i) => i.id === selectedItemId) || null;
+
+  const projectRef = useRef(project);
+  projectRef.current = project;
+
+  const selectedBookPhotos = useMemo(() => {
+    const ids =
+      project.selectedPhotoIds.length > 0
+        ? project.selectedPhotoIds
+        : Object.keys(photosMap);
+    return ids
+      .map((id) => photosMap[id])
+      .filter((p): p is LibraryPhoto => Boolean(p) && p.status === 'online');
+  }, [project.selectedPhotoIds, photosMap]);
+
+  const usageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const sp of project.spreads) {
+      for (const it of sp.items) {
+        counts[it.photoId] = (counts[it.photoId] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [project.spreads]);
+
+  const scopedCss = useMemo(() => scopeBookCss(project.customCss), [project.customCss]);
+
+  const updateSpread = useCallback(
+    (spreadId: string, updater: (sp: BookSpread) => BookSpread) => {
+      const curr = projectRef.current;
+      const nextSpreads = curr.spreads.map((sp) =>
+        sp.id === spreadId ? updater(sp) : sp
+      );
+      onUpdateProject({ ...curr, spreads: nextSpreads });
+    },
+    [onUpdateProject]
+  );
+
+  // Lazy-mount spread images near viewport so even 270+ spreads scroll smoothly
+  useEffect(() => {
+    const root = stageScrollRef.current;
+    if (!root) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisibleSpreadIds((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const entry of entries) {
+            const id = (entry.target as HTMLElement).dataset.spreadId;
+            if (!id) continue;
+            if (next[id] !== entry.isIntersecting) {
+              next[id] = entry.isIntersecting;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { root, rootMargin: '1100px 0px' }
+    );
+
+    Object.values(spreadBlockRefs.current).forEach((el) => {
+      if (el) observer.observe(el);
+    });
+    return () => observer.disconnect();
+  }, [spreads.length]);
+
+  const scrollToSpread = useCallback((spreadId: string, idx: number) => {
+    onChangeSpreadIndex(idx);
+    const el = spreadBlockRefs.current[spreadId];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [onChangeSpreadIndex]);
+
+  useEffect(() => {
+    const onGlobalDragEnd = () => {
+      setIsDraggingPhoto(false);
+      setDropInsertIdx(null);
+      setDropEndKind(null);
+      setDropSpreadIdx(null);
+    };
+    window.addEventListener('dragend', onGlobalDragEnd);
+    window.addEventListener('drop', onGlobalDragEnd);
+    return () => {
+      window.removeEventListener('dragend', onGlobalDragEnd);
+      window.removeEventListener('drop', onGlobalDragEnd);
+    };
+  }, []);
+
+  const moveItemToAnotherSpread = useCallback(
+    (
+      sourceSpreadId: string,
+      itemId: string,
+      targetSpreadId: string,
+      dropXPct?: number,
+      dropYPct?: number
+    ) => {
+      const curr = projectRef.current;
+      const srcSpread = curr.spreads.find((s) => s.id === sourceSpreadId);
+      const dstSpreadIdx = curr.spreads.findIndex((s) => s.id === targetSpreadId);
+      if (!srcSpread || dstSpreadIdx < 0) return;
+      const dstSpread = curr.spreads[dstSpreadIdx];
+      const moved = srcSpread.items.find((it) => it.id === itemId);
+      if (!moved) return;
+
+      const photo = photosMap[moved.photoId];
+      const dstWMm =
+        dstSpread.kind === 'spread' ? curr.format.widthMm * 2 : curr.format.widthMm;
+      const dstHMm = curr.format.heightMm;
+
+      const boxW = dstSpread.kind === 'spread' ? 36 : 74;
+      const boxH = 74;
+      const boxX =
+        dropXPct !== undefined
+          ? Math.max(2, Math.min(98 - boxW, dropXPct - boxW / 2))
+          : dstSpread.kind === 'spread'
+          ? dstSpread.items.some((i) => i.xPct < 45)
+            ? 56
+            : 6
+          : 13;
+      const boxY =
+        dropYPct !== undefined ? Math.max(2, Math.min(98 - boxH, dropYPct - boxH / 2)) : 13;
+
+      const fitted = fitProportionalRect(
+        photo,
+        moved.crop,
+        moved.rotationDeg,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+        dstWMm,
+        dstHMm,
+        'center'
+      );
+
+      const transferred: SpreadPhotoItem = {
+        ...moved,
+        ...fitted,
+        fullBleed: false,
+        fullBleedScope: undefined,
+        prevRect: undefined,
+        zIndex: dstSpread.items.length + 1,
+      };
+
+      const nextSpreads = curr.spreads.map((sp) => {
+        if (sp.id === sourceSpreadId) {
+          return {
+            ...sp,
+            manuallyEdited: true,
+            items: sp.items.filter((i) => i.id !== itemId),
+          };
+        }
+        if (sp.id === targetSpreadId) {
+          return {
+            ...sp,
+            manuallyEdited: true,
+            items: [...sp.items, transferred],
+          };
+        }
+        return sp;
+      });
+
+      onUpdateProject({ ...curr, spreads: nextSpreads });
+      onChangeSpreadIndex(dstSpreadIdx);
+      setSelectedItemId(transferred.id);
+    },
+    [onChangeSpreadIndex, onUpdateProject, photosMap]
+  );
+
+  const moveItemToNewSpreadAt = useCallback(
+    (
+      sourceSpreadId: string,
+      itemId: string,
+      insertIdx: number,
+      kind: 'single-right' | 'spread'
+    ) => {
+      const curr = projectRef.current;
+      const srcSpread = curr.spreads.find((s) => s.id === sourceSpreadId);
+      const moved = srcSpread?.items.find((it) => it.id === itemId);
+      if (!srcSpread || !moved) return;
+
+      const photo = photosMap[moved.photoId];
+      const dstWMm = kind === 'spread' ? curr.format.widthMm * 2 : curr.format.widthMm;
+      const dstHMm = curr.format.heightMm;
+      const fitted = fitProportionalRect(
+        photo,
+        moved.crop,
+        moved.rotationDeg,
+        kind === 'spread' ? 28 : 12,
+        12,
+        kind === 'spread' ? 44 : 76,
+        76,
+        dstWMm,
+        dstHMm,
+        'center'
+      );
+
+      const newItem: SpreadPhotoItem = {
+        ...moved,
+        ...fitted,
+        fullBleed: false,
+        fullBleedScope: undefined,
+        prevRect: undefined,
+        zIndex: 1,
+      };
+
+      const newSp: BookSpread = {
+        id: `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        index: insertIdx,
+        kind,
+        title: kind === 'spread' ? `Spread ${insertIdx + 1}` : `Page ${insertIdx + 1}`,
+        manuallyEdited: true,
+        items: [newItem],
+      };
+
+      const stripped = curr.spreads.map((sp) =>
+        sp.id === sourceSpreadId
+          ? { ...sp, manuallyEdited: true, items: sp.items.filter((i) => i.id !== itemId) }
+          : sp
+      );
+      const clampedIdx = Math.max(0, Math.min(stripped.length, insertIdx));
+      const next = [
+        ...stripped.slice(0, clampedIdx),
+        newSp,
+        ...stripped.slice(clampedIdx),
+      ].map((s, idx) => ({ ...s, index: idx }));
+
+      onUpdateProject({ ...curr, spreads: next });
+      onChangeSpreadIndex(clampedIdx);
+      setSelectedItemId(newItem.id);
+    },
+    [onChangeSpreadIndex, onUpdateProject, photosMap]
+  );
+
+  // Pointer drag: move/resize inside spread + drag across to ANY other spread or between-spread slot!
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const d = dragItemRef.current;
+      if (!d) return;
+      const srcEl = spreadCanvasRefs.current[d.sourceSpreadId];
+      if (!srcEl) return;
+      const srcRect = srcEl.getBoundingClientRect();
+
+      if (d.mode === 'move') {
+        // Gentle auto-scroll when dragging near top or bottom of scrollable canvas
+        const stage = stageScrollRef.current;
+        if (stage) {
+          const stRect = stage.getBoundingClientRect();
+          if (e.clientY < stRect.top + 65) stage.scrollTop -= 14;
+          else if (e.clientY > stRect.bottom - 65) stage.scrollTop += 14;
+        }
+
+        // Check if pointer left the source spread vertically/horizontally to hover another spread or insert slot
+        let foundTarget: CrossMoveTarget | null = null;
+
+        // 1. Check in-between page insertion slots on canvas
+        for (const [idxStr, slotEl] of Object.entries(betweenSlotRefs.current)) {
+          if (!slotEl) continue;
+          const r = slotEl.getBoundingClientRect();
+          if (
+            e.clientX >= r.left &&
+            e.clientX <= r.right &&
+            e.clientY >= r.top - 8 &&
+            e.clientY <= r.bottom + 8
+          ) {
+            foundTarget = { type: 'insert', insertIdx: Number(idxStr), kind: 'single-right' };
+            break;
+          }
+        }
+
+        // 2. Check bottom New Page / New Spread drop zones
+        if (!foundTarget && endSlotRefs.current.page) {
+          const r = endSlotRefs.current.page.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            foundTarget = {
+              type: 'insert',
+              insertIdx: projectRef.current.spreads.length,
+              kind: 'single-right',
+            };
+          }
+        }
+        if (!foundTarget && endSlotRefs.current.spread) {
+          const r = endSlotRefs.current.spread.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            foundTarget = {
+              type: 'insert',
+              insertIdx: projectRef.current.spreads.length,
+              kind: 'spread',
+            };
+          }
+        }
+
+        // 3. Check all OTHER spreads on the scrollable canvas
+        if (!foundTarget) {
+          const currSpreads = projectRef.current.spreads;
+          for (let i = 0; i < currSpreads.length; i++) {
+            const sp = currSpreads[i];
+            if (sp.id === d.sourceSpreadId) continue;
+            const el = spreadCanvasRefs.current[sp.id];
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+              foundTarget = {
+                type: 'spread',
+                spreadId: sp.id,
+                spreadIndex: i,
+                clientX: e.clientX,
+                clientY: e.clientY,
+              };
+              break;
+            }
+          }
+        }
+
+        setCrossMoveTarget(foundTarget);
+        if (foundTarget) return;
+      }
+
+      const dxPct = ((e.clientX - d.startX) / srcRect.width) * 100;
+      const dyPct = ((e.clientY - d.startY) / srcRect.height) * 100;
+      const { mode, itemId, orig, aspectRatio, fullBleed, spreadWMm, spreadHMm, sourceSpreadId } = d;
+      const srcKind =
+        projectRef.current.spreads.find((s) => s.id === sourceSpreadId)?.kind || 'spread';
+
+      let nx = orig.xPct;
+      let ny = orig.yPct;
+      let nw = orig.wPct;
+      let nh = orig.hPct;
+
+      if (mode === 'move') {
+        nx = Math.max(-5, Math.min(105 - nw, orig.xPct + dxPct));
+        ny = Math.max(-5, Math.min(105 - nh, orig.yPct + dyPct));
+        if (srcKind === 'spread' && Math.abs(nx - 50) < 1.2) nx = 50;
+        if (srcKind === 'spread' && Math.abs(nx + nw - 50) < 1.2) nx = 50 - nw;
+        if (Math.abs(nx) < 1) nx = 0;
+        if (Math.abs(ny) < 1) ny = 0;
+      } else if (fullBleed) {
+        if (mode.includes('e')) nw = Math.max(5, Math.min(105 - orig.xPct, orig.wPct + dxPct));
+        if (mode.includes('s')) nh = Math.max(5, Math.min(105 - orig.yPct, orig.hPct + dyPct));
+        if (mode.includes('w')) {
+          const right = orig.xPct + orig.wPct;
+          nx = Math.max(-5, Math.min(right - 5, orig.xPct + dxPct));
+          nw = right - nx;
+        }
+        if (mode.includes('n')) {
+          const bottom = orig.yPct + orig.hPct;
+          ny = Math.max(-5, Math.min(bottom - 5, orig.yPct + dyPct));
+          nh = bottom - ny;
+        }
+      } else {
+        // Framed photos ALWAYS scale proportionally
+        const rightEdge = orig.xPct + orig.wPct;
+        const bottomEdge = orig.yPct + orig.hPct;
+
+        if (mode === 'n' || mode === 's') {
+          if (mode === 's') {
+            nh = Math.max(5, Math.min(100 - orig.yPct, orig.hPct + dyPct));
+          } else {
+            ny = Math.max(0, Math.min(bottomEdge - 5, orig.yPct + dyPct));
+            nh = bottomEdge - ny;
+          }
+          const physH = (nh / 100) * spreadHMm;
+          nw = ((physH * aspectRatio) / spreadWMm) * 100;
+          nx = orig.xPct + (orig.wPct - nw) / 2;
+        } else {
+          if (mode.includes('w')) {
+            nx = Math.max(0, Math.min(rightEdge - 5, orig.xPct + dxPct));
+            nw = rightEdge - nx;
+          } else {
+            nw = Math.max(5, Math.min(100 - orig.xPct, orig.wPct + dxPct));
+          }
+          const physW = (nw / 100) * spreadWMm;
+          nh = ((physW / Math.max(0.05, aspectRatio)) / spreadHMm) * 100;
+
+          if (nh > 96) {
+            nh = 96;
+            const physH = (nh / 100) * spreadHMm;
+            nw = ((physH * aspectRatio) / spreadWMm) * 100;
+            if (mode.includes('w')) nx = rightEdge - nw;
+          }
+          if (mode.includes('n')) {
+            ny = bottomEdge - nh;
+          } else if (mode === 'e' || mode === 'w') {
+            ny = orig.yPct + (orig.hPct - nh) / 2;
+          } else {
+            ny = orig.yPct;
+          }
+        }
+      }
+
+      updateSpread(sourceSpreadId, (sp) => ({
+        ...sp,
+        manuallyEdited: true,
+        items: sp.items.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                xPct: Number(nx.toFixed(2)),
+                yPct: Number(ny.toFixed(2)),
+                wPct: Number(nw.toFixed(2)),
+                hPct: Number(nh.toFixed(2)),
+              }
+            : it
+        ),
+      }));
+    };
+
+    const onPointerUp = () => {
+      const d = dragItemRef.current;
+      const target = crossMoveTargetRef.current;
+      if (d && target) {
+        if (target.type === 'spread') {
+          const targetEl = spreadCanvasRefs.current[target.spreadId];
+          let dropXPct: number | undefined;
+          let dropYPct: number | undefined;
+          if (targetEl) {
+            const r = targetEl.getBoundingClientRect();
+            dropXPct = ((target.clientX - r.left) / r.width) * 100;
+            dropYPct = ((target.clientY - r.top) / r.height) * 100;
+          }
+          moveItemToAnotherSpread(
+            d.sourceSpreadId,
+            d.itemId,
+            target.spreadId,
+            dropXPct,
+            dropYPct
+          );
+        } else {
+          moveItemToNewSpreadAt(
+            d.sourceSpreadId,
+            d.itemId,
+            target.insertIdx,
+            target.kind
+          );
+        }
+      }
+      dragItemRef.current = null;
+      setIsMovingPlacedItem(false);
+      setCrossMoveTarget(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [moveItemToAnotherSpread, moveItemToNewSpreadAt, updateSpread]);
+
+  if (!activeSpread) {
+    return null;
+  }
+
+  const spreadWidthMm =
+    activeSpread.kind === 'spread'
+      ? project.format.widthMm * 2
+      : project.format.widthMm;
+  const spreadHeightMm = project.format.heightMm;
+
+  const createSpreadItemForPhoto = (
+    photoId: string,
+    targetSpread: BookSpread,
+    dropXPct?: number,
+    dropYPct?: number
+  ): SpreadPhotoItem | null => {
+    const photo = photosMap[photoId];
+    if (!photo) return null;
+    const override = project.photoOverrides[photoId];
+    const crop = override?.crop ? { ...override.crop } : { ...DEFAULT_ITEM_CROP };
+
+    const targetWMm =
+      targetSpread.kind === 'spread'
+        ? project.format.widthMm * 2
+        : project.format.widthMm;
+    const targetHMm = project.format.heightMm;
+
+    const isSpread = targetSpread.kind === 'spread';
+    const boxW = isSpread ? 36 : 74;
+    const boxH = 74;
+    const boxX =
+      dropXPct !== undefined
+        ? Math.max(2, Math.min(98 - boxW, dropXPct - boxW / 2))
+        : isSpread
+        ? targetSpread.items.some((i) => i.xPct < 45)
+          ? 56
+          : 6
+        : 13;
+    const boxY =
+      dropYPct !== undefined
+        ? Math.max(2, Math.min(98 - boxH, dropYPct - boxH / 2))
+        : 13;
+
+    const rect = fitProportionalRect(
+      photo,
+      crop,
+      0,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      targetWMm,
+      targetHMm,
+      'center'
+    );
+
+    return {
+      id: `it_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      photoId,
+      xPct: rect.xPct,
+      yPct: rect.yPct,
+      wPct: rect.wPct,
+      hPct: rect.hPct,
+      zIndex: targetSpread.items.length + 1,
+      rotationDeg: 0,
+      crop,
+      fullBleed: false,
+    };
+  };
+
+  const placePhotoOnSpread = (
+    photoId: string,
+    targetSpreadIndex = activeSpreadIndex,
+    dropXPct?: number,
+    dropYPct?: number
+  ) => {
+    const target = project.spreads[targetSpreadIndex];
+    if (!target) return;
+    const newItem = createSpreadItemForPhoto(photoId, target, dropXPct, dropYPct);
+    if (!newItem) return;
+
+    updateSpread(target.id, (sp) => ({
+      ...sp,
+      manuallyEdited: true,
+      items: [...sp.items, newItem],
+    }));
+    onChangeSpreadIndex(targetSpreadIndex);
+    setSelectedItemId(newItem.id);
+  };
+
+  const insertNewSpreadWithPhoto = (
+    photoId: string,
+    insertAtIndex: number,
+    kind: 'single-right' | 'spread' = 'single-right'
+  ) => {
+    const newSp: BookSpread = {
+      id: `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      index: insertAtIndex,
+      kind,
+      title: kind === 'spread' ? `Spread ${insertAtIndex + 1}` : `Page ${insertAtIndex + 1}`,
+      manuallyEdited: true,
+      items: [],
+    };
+    const item = createSpreadItemForPhoto(photoId, newSp);
+    if (item) {
+      newSp.items = [item];
+    }
+    const next = [
+      ...project.spreads.slice(0, insertAtIndex),
+      newSp,
+      ...project.spreads.slice(insertAtIndex),
+    ].map((s, idx) => ({ ...s, index: idx }));
+    onUpdateProject({ ...project, spreads: next });
+    onChangeSpreadIndex(insertAtIndex);
+    if (item) setSelectedItemId(item.id);
+  };
+
+  const addSpread = (kind: 'spread' | 'single-right') => {
+    const newSp: BookSpread = {
+      id: `sp_${Date.now().toString(36)}`,
+      index: project.spreads.length,
+      kind,
+      title: kind === 'spread' ? `Spread ${project.spreads.length + 1}` : 'Single Plate',
+      items: [],
+    };
+    const next = [...project.spreads, newSp].map((s, idx) => ({ ...s, index: idx }));
+    onUpdateProject({ ...project, spreads: next });
+    onChangeSpreadIndex(next.length - 1);
+    window.setTimeout(() => {
+      spreadBlockRefs.current[newSp.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
+  };
+
+  const duplicateSpread = (idx: number) => {
+    const target = project.spreads[idx];
+    if (!target) return;
+    const copy: BookSpread = {
+      ...target,
+      id: `sp_${Date.now().toString(36)}`,
+      title: `${target.title || 'Spread'} Copy`,
+      items: target.items.map((it, i) => ({
+        ...it,
+        id: `it_${Date.now().toString(36)}_${i}`,
+      })),
+    };
+    const next = [
+      ...project.spreads.slice(0, idx + 1),
+      copy,
+      ...project.spreads.slice(idx + 1),
+    ].map((s, i) => ({ ...s, index: i }));
+    onUpdateProject({ ...project, spreads: next });
+    onChangeSpreadIndex(idx + 1);
+  };
+
+  const moveSpread = (idx: number, dir: -1 | 1) => {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= project.spreads.length) return;
+    const copy = [...project.spreads];
+    const [removed] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, removed);
+    const reindexed = copy.map((s, i) => ({ ...s, index: i }));
+    onUpdateProject({ ...project, spreads: reindexed });
+    onChangeSpreadIndex(targetIdx);
+  };
+
+  const deleteSpread = (idx: number) => {
+    if (project.spreads.length <= 1) return;
+    const next = project.spreads
+      .filter((_, i) => i !== idx)
+      .map((s, i) => ({ ...s, index: i }));
+    onUpdateProject({ ...project, spreads: next });
+    onChangeSpreadIndex(Math.max(0, Math.min(idx, next.length - 1)));
+  };
+
+  const setItemFullBleedMode = (
+    item: SpreadPhotoItem,
+    scope: 'off' | 'left-page' | 'right-page' | 'single-page' | 'spread'
+  ) => {
+    const photo = photosMap[item.photoId];
+    updateSpread(activeSpread.id, (sp) => ({
+      ...sp,
+      manuallyEdited: true,
+      items: sp.items.map((it) => {
+        if (it.id !== item.id) return it;
+        if (scope === 'off') {
+          if (it.prevRect) {
+            return {
+              ...it,
+              ...it.prevRect,
+              fullBleed: false,
+              fullBleedScope: undefined,
+              prevRect: undefined,
+            };
+          }
+          const isSpread = sp.kind === 'spread';
+          const boxX = isSpread
+            ? it.fullBleedScope === 'right-page'
+              ? 56
+              : 6
+            : 12;
+          const boxW = isSpread ? 38 : 76;
+          const restored = fitProportionalRect(
+            photo,
+            it.crop,
+            it.rotationDeg,
+            boxX,
+            12,
+            boxW,
+            76,
+            spreadWidthMm,
+            spreadHeightMm,
+            'center'
+          );
+          return {
+            ...it,
+            ...restored,
+            fullBleed: false,
+            fullBleedScope: undefined,
+            prevRect: undefined,
+          };
+        }
+
+        const savedPrev = it.fullBleed
+          ? it.prevRect
+          : { xPct: it.xPct, yPct: it.yPct, wPct: it.wPct, hPct: it.hPct };
+
+        if (scope === 'left-page') {
+          return {
+            ...it,
+            prevRect: savedPrev,
+            xPct: 0,
+            yPct: 0,
+            wPct: 50,
+            hPct: 100,
+            fullBleed: true,
+            fullBleedScope: 'left-page',
+          };
+        }
+        if (scope === 'right-page') {
+          return {
+            ...it,
+            prevRect: savedPrev,
+            xPct: 50,
+            yPct: 0,
+            wPct: 50,
+            hPct: 100,
+            fullBleed: true,
+            fullBleedScope: 'right-page',
+          };
+        }
+        return {
+          ...it,
+          prevRect: savedPrev,
+          xPct: 0,
+          yPct: 0,
+          wPct: 100,
+          hPct: 100,
+          fullBleed: true,
+          fullBleedScope: sp.kind === 'spread' ? 'spread' : 'single-page',
+        };
+      }),
+    }));
+  };
+
+  const applyQuickSpreadLayout = (
+    preset: '1-center' | '1-asymmetric' | '2-dialogue' | 'full-spread' | 'cross-gutter'
+  ) => {
+    if (activeSpread.items.length === 0) return;
+    const items = [...activeSpread.items];
+    const isSpread = activeSpread.kind === 'spread';
+    let nextItems = items;
+
+    if (preset === '1-center') {
+      nextItems = items.map((it, i) => {
+        if (i !== 0) return it;
+        const r = fitProportionalRect(
+          photosMap[it.photoId],
+          it.crop,
+          it.rotationDeg,
+          isSpread ? 56 : 12,
+          12,
+          isSpread ? 38 : 76,
+          76,
+          spreadWidthMm,
+          spreadHeightMm,
+          'center'
+        );
+        return { ...it, ...r, fullBleed: false, fullBleedScope: undefined, prevRect: undefined };
+      });
+    } else if (preset === '1-asymmetric') {
+      nextItems = items.map((it, i) => {
+        if (i !== 0) return it;
+        const r = fitProportionalRect(
+          photosMap[it.photoId],
+          it.crop,
+          it.rotationDeg,
+          8,
+          16,
+          isSpread ? 34 : 64,
+          64,
+          spreadWidthMm,
+          spreadHeightMm,
+          'left'
+        );
+        return { ...it, ...r, fullBleed: false, fullBleedScope: undefined, prevRect: undefined };
+      });
+    } else if (preset === '2-dialogue' && isSpread) {
+      nextItems = items.map((it, i) => {
+        if (i === 0) {
+          const r = fitProportionalRect(
+            photosMap[it.photoId],
+            it.crop,
+            it.rotationDeg,
+            5,
+            10,
+            40,
+            80,
+            spreadWidthMm,
+            spreadHeightMm,
+            'center'
+          );
+          return { ...it, ...r, fullBleed: false, fullBleedScope: undefined, prevRect: undefined };
+        }
+        if (i === 1) {
+          const r = fitProportionalRect(
+            photosMap[it.photoId],
+            it.crop,
+            it.rotationDeg,
+            55,
+            18,
+            38,
+            64,
+            spreadWidthMm,
+            spreadHeightMm,
+            'center'
+          );
+          return { ...it, ...r, fullBleed: false, fullBleedScope: undefined, prevRect: undefined };
+        }
+        return it;
+      });
+    } else if (preset === 'full-spread') {
+      nextItems = items.map((it, i) =>
+        i === 0
+          ? {
+              ...it,
+              prevRect: it.fullBleed
+                ? it.prevRect
+                : { xPct: it.xPct, yPct: it.yPct, wPct: it.wPct, hPct: it.hPct },
+              xPct: 0,
+              yPct: 0,
+              wPct: 100,
+              hPct: 100,
+              fullBleed: true,
+              fullBleedScope: isSpread ? 'spread' : 'single-page',
+            }
+          : it
+      );
+    } else if (preset === 'cross-gutter' && isSpread) {
+      nextItems = items.map((it, i) => {
+        if (i !== 0) return it;
+        const r = fitProportionalRect(
+          photosMap[it.photoId],
+          it.crop,
+          it.rotationDeg,
+          16,
+          12,
+          68,
+          76,
+          spreadWidthMm,
+          spreadHeightMm,
+          'center'
+        );
+        return { ...it, ...r, fullBleed: false, fullBleedScope: undefined, prevRect: undefined };
+      });
+    }
+
+    updateSpread(activeSpread.id, (sp) => ({
+      ...sp,
+      manuallyEdited: true,
+      items: nextItems,
+    }));
+  };
+
+  const scaleFramedItemProportionally = (
+    item: SpreadPhotoItem,
+    nextWPct: number | null,
+    nextHPct: number | null
+  ) => {
+    const photo = photosMap[item.photoId];
+    const ratio = getCroppedPhotoRatio(photo, item.crop, item.rotationDeg);
+    let wPct = item.wPct;
+    let hPct = item.hPct;
+
+    if (item.fullBleed) {
+      wPct = nextWPct ?? wPct;
+      hPct = nextHPct ?? hPct;
+    } else if (nextWPct !== null) {
+      wPct = Math.max(5, Math.min(98, nextWPct));
+      const physW = (wPct / 100) * spreadWidthMm;
+      hPct = ((physW / Math.max(0.05, ratio)) / spreadHeightMm) * 100;
+      if (hPct > 98) {
+        hPct = 98;
+        const physH = (hPct / 100) * spreadHeightMm;
+        wPct = ((physH * ratio) / spreadWidthMm) * 100;
+      }
+    } else if (nextHPct !== null) {
+      hPct = Math.max(5, Math.min(98, nextHPct));
+      const physH = (hPct / 100) * spreadHeightMm;
+      wPct = ((physH * ratio) / spreadWidthMm) * 100;
+      if (wPct > 98) {
+        wPct = 98;
+        const physW = (wPct / 100) * spreadWidthMm;
+        hPct = ((physW / Math.max(0.05, ratio)) / spreadHeightMm) * 100;
+      }
+    }
+
+    const cx = item.xPct + item.wPct / 2;
+    const cy = item.yPct + item.hPct / 2;
+    const xPct = Math.max(0, Math.min(100 - wPct, cx - wPct / 2));
+    const yPct = Math.max(0, Math.min(100 - hPct, cy - hPct / 2));
+
+    updateSpread(activeSpread.id, (sp) => ({
+      ...sp,
+      manuallyEdited: true,
+      items: sp.items.map((it) =>
+        it.id === item.id
+          ? {
+              ...it,
+              xPct: Number(xPct.toFixed(2)),
+              yPct: Number(yPct.toFixed(2)),
+              wPct: Number(wPct.toFixed(2)),
+              hPct: Number(hPct.toFixed(2)),
+            }
+          : it
+      ),
+    }));
+  };
+
+  const triggerRegenerateSpread = async () => {
+    if (activeSpread.locked) return;
+    if (activeSpread.manuallyEdited && !confirmRegenManual) {
+      setConfirmRegenManual(true);
+      return;
+    }
+    setConfirmRegenManual(false);
+    setRegenerating(true);
+    try {
+      await onRegenerateSpread(activeSpreadIndex);
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
+  const spreadBg =
+    activeSpread.spreadOverrides?.backgroundColor || project.globalDesign.backgroundColor;
+  const leftPageBg = activeSpread.leftPageOverrides?.backgroundColor || spreadBg;
+  const rightPageBg = activeSpread.rightPageOverrides?.backgroundColor || spreadBg;
+
+  const selectedBleedScope = selectedItem
+    ? getEffectiveBleedScope(selectedItem, activeSpread.kind)
+    : 'off';
+
+  return (
+    <div className="flex h-full overflow-hidden bg-[#EFEFED]">
+      <style>{scopedCss}</style>
+
+      {/* Left Sidebar: Book Outline with Jump-to-Scroll & Between-Page Drop Targets */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-[#E4E4E7] bg-white">
+        <div className="flex items-center justify-between border-b border-[#E4E4E7] px-3.5 py-2.5">
+          <span className="text-xs font-semibold text-[#111113]">
+            Spreads ({spreads.length})
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => addSpread('single-right')}
+              className="rounded border border-[#E4E4E7] px-2 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+            >
+              + Page
+            </button>
+            <button
+              type="button"
+              onClick={() => addSpread('spread')}
+              className="rounded bg-[#111113] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#27272A]"
+            >
+              + Spread
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2.5">
+          {spreads.map((sp, idx) => (
+            <React.Fragment key={sp.id}>
+              <div
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('text/photo-id')) {
+                    e.preventDefault();
+                    setDropInsertIdx(idx);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dropInsertIdx === idx) setDropInsertIdx(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const photoId = e.dataTransfer.getData('text/photo-id');
+                  setDropInsertIdx(null);
+                  setIsDraggingPhoto(false);
+                  if (photoId) {
+                    insertNewSpreadWithPhoto(photoId, idx, 'single-right');
+                  }
+                }}
+                className={`transition-all ${
+                  isDraggingPhoto
+                    ? dropInsertIdx === idx
+                      ? 'my-1 flex h-7 items-center justify-center rounded border border-dashed border-[#2563EB] bg-[#2563EB]/10 text-[10px] font-medium text-[#2563EB]'
+                      : 'my-0.5 flex h-3 items-center justify-center rounded border border-dashed border-[#D4D4D8] text-[9px] text-[#71717A]'
+                    : 'h-1'
+                }`}
+              >
+                {dropInsertIdx === idx ? '+ Insert new page here' : null}
+              </div>
+
+              <div
+                onClick={() => {
+                  scrollToSpread(sp.id, idx);
+                  setSelectedItemId(null);
+                  setConfirmRegenManual(false);
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('text/photo-id')) {
+                    e.preventDefault();
+                    setDropSpreadIdx(idx);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dropSpreadIdx === idx) setDropSpreadIdx(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const photoId = e.dataTransfer.getData('text/photo-id');
+                  setDropSpreadIdx(null);
+                  setIsDraggingPhoto(false);
+                  if (photoId) {
+                    placePhotoOnSpread(photoId, idx);
+                  }
+                }}
+                className={`group flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-xs transition-colors ${
+                  dropSpreadIdx === idx
+                    ? 'bg-[#2563EB]/15 ring-1 ring-[#2563EB]'
+                    : idx === activeSpreadIndex
+                    ? 'bg-[#F4F4F5] font-medium text-[#111113]'
+                    : 'text-[#52525B] hover:bg-[#FAFAFA]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[#111113]">
+                    <span className="tabular-nums">{idx + 1}.</span>
+                    <span className="truncate">{sp.title || 'Spread'}</span>
+                    {sp.locked && <Lock className="h-3 w-3 shrink-0 text-[#2563EB]" />}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[#71717A] tabular-nums">
+                    {sp.kind === 'spread' ? '2-page' : 'Single'} · {sp.items.length} photo(s)
+                  </div>
+                </div>
+                <div
+                  className="hidden items-center gap-0.5 group-hover:flex shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => moveSpread(idx, -1)}
+                    className="rounded p-1 hover:bg-[#E4E4E7]"
+                    title="Move earlier"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveSpread(idx, 1)}
+                    className="rounded p-1 hover:bg-[#E4E4E7]"
+                    title="Move later"
+                  >
+                    <ArrowDown className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => duplicateSpread(idx)}
+                    className="rounded p-1 hover:bg-[#E4E4E7]"
+                    title="Duplicate spread"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  {spreads.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => deleteSpread(idx)}
+                      className="rounded p-1 text-red-600 hover:bg-red-50"
+                      title="Delete spread"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </React.Fragment>
+          ))}
+
+          <div className="mt-2 grid grid-cols-2 gap-1.5 pt-1">
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('text/photo-id')) {
+                  e.preventDefault();
+                  setDropEndKind('single-right');
+                }
+              }}
+              onDragLeave={() => {
+                if (dropEndKind === 'single-right') setDropEndKind(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const photoId = e.dataTransfer.getData('text/photo-id');
+                setDropEndKind(null);
+                setIsDraggingPhoto(false);
+                if (photoId) {
+                  insertNewSpreadWithPhoto(photoId, spreads.length, 'single-right');
+                }
+              }}
+              className={`rounded border border-dashed px-2 py-2.5 text-center text-[10px] transition-colors ${
+                dropEndKind === 'single-right'
+                  ? 'border-[#2563EB] bg-[#2563EB]/10 font-medium text-[#2563EB]'
+                  : isDraggingPhoto
+                  ? 'border-[#2563EB]/50 bg-[#2563EB]/5 text-[#2563EB]'
+                  : 'border-[#E4E4E7] text-[#71717A]'
+              }`}
+            >
+              Drop → New Page
+            </div>
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('text/photo-id')) {
+                  e.preventDefault();
+                  setDropEndKind('spread');
+                }
+              }}
+              onDragLeave={() => {
+                if (dropEndKind === 'spread') setDropEndKind(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const photoId = e.dataTransfer.getData('text/photo-id');
+                setDropEndKind(null);
+                setIsDraggingPhoto(false);
+                if (photoId) {
+                  insertNewSpreadWithPhoto(photoId, spreads.length, 'spread');
+                }
+              }}
+              className={`rounded border border-dashed px-2 py-2.5 text-center text-[10px] transition-colors ${
+                dropEndKind === 'spread'
+                  ? 'border-[#2563EB] bg-[#2563EB]/10 font-medium text-[#2563EB]'
+                  : isDraggingPhoto
+                  ? 'border-[#2563EB]/50 bg-[#2563EB]/5 text-[#2563EB]'
+                  : 'border-[#E4E4E7] text-[#71717A]'
+              }`}
+            >
+              Drop → New Spread
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Center Scrollable Book Canvas + Bottom Photo Filmstrip */}
+      <main className="relative flex flex-1 flex-col overflow-hidden">
+        {/* Canvas Top Controls for Active Spread */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D4D4D8] bg-white px-5 py-2.5">
+          <div className="flex items-center gap-2">
+            <span className="font-serif text-base font-semibold text-[#111113]">
+              {activeSpread.index + 1}. {activeSpread.title || 'Untitled Spread'}
+            </span>
+            <span className="text-xs text-[#71717A] tabular-nums">
+              {spreadWidthMm}×{spreadHeightMm} mm
+            </span>
+            {activeSpread.manuallyEdited && (
+              <span className="text-[11px] font-medium text-[#2563EB]">
+                · Manually edited
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                updateSpread(activeSpread.id, (sp) => ({ ...sp, locked: !sp.locked }))
+              }
+              className={`flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium ${
+                activeSpread.locked
+                  ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB]'
+                  : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
+              }`}
+              title="Lock spread against auto-layout changes"
+            >
+              {activeSpread.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+              {activeSpread.locked ? 'Locked' : 'Lock'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowGuides((v) => !v)}
+              className={`flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium ${
+                showGuides
+                  ? 'border-[#111113] bg-[#111113] text-white'
+                  : 'border-[#E4E4E7] bg-white text-[#52525B]'
+              }`}
+            >
+              <Eye className="h-3 w-3" />
+              Guides
+            </button>
+
+            <div className="hidden items-center gap-1 border-l border-[#E4E4E7] pl-2 xl:flex">
+              {(
+                [
+                  ['1-center', '1-Up'],
+                  ['1-asymmetric', 'Asymmetric'],
+                  ['2-dialogue', '2-Up'],
+                  ['cross-gutter', 'Bridge'],
+                  ['full-spread', 'Bleed Spread'],
+                ] as const
+              ).map(([preset, lbl]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => applyQuickSpreadLayout(preset)}
+                  className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={regenerating || activeSpread.locked}
+              onClick={triggerRegenerateSpread}
+              className="flex items-center gap-1 rounded border border-[#2563EB]/40 bg-[#2563EB]/8 px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-[#2563EB]/15 disabled:opacity-40 whitespace-nowrap"
+            >
+              <LayoutGrid className="h-3 w-3" />
+              {regenerating ? 'Reworking...' : 'Auto-Layout Spread'}
+            </button>
+          </div>
+        </div>
+
+        {confirmRegenManual && (
+          <div className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-900">
+            <span>
+              This spread has manual edits. Generating a new layout will replace its current arrangement.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRegenManual(false)}
+                className="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setConfirmRegenManual(false);
+                  setRegenerating(true);
+                  try {
+                    await onRegenerateSpread(activeSpreadIndex);
+                  } finally {
+                    setRegenerating(false);
+                  }
+                }}
+                className="rounded bg-amber-800 px-2.5 py-1 font-medium text-white"
+              >
+                Confirm Replace Spread
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Continuous Scrollable Book Canvas Showing ALL Pages/Spreads */}
+        <div
+          ref={stageScrollRef}
+          onClick={() => setSelectedItemId(null)}
+          className="relative flex-1 overflow-y-auto px-8 py-8"
+        >
+          <div className="mx-auto flex max-w-[920px] flex-col items-center">
+            {spreads.map((sp, spIdx) => {
+              const isSpActive = spIdx === activeSpreadIndex;
+              const spWMm =
+                sp.kind === 'spread'
+                  ? project.format.widthMm * 2
+                  : project.format.widthMm;
+              const spHMm = project.format.heightMm;
+              const spBg =
+                sp.spreadOverrides?.backgroundColor || project.globalDesign.backgroundColor;
+              const spLeftBg = sp.leftPageOverrides?.backgroundColor || spBg;
+              const spRightBg = sp.rightPageOverrides?.backgroundColor || spBg;
+              const mPctX = (project.globalDesign.marginMm / spWMm) * 100;
+              const mPctY = (project.globalDesign.marginMm / spHMm) * 100;
+
+              const isCrossHovered =
+                crossMoveTarget?.type === 'spread' && crossMoveTarget.spreadId === sp.id;
+              const isInsertHovered =
+                (isDraggingPhoto && dropInsertIdx === spIdx) ||
+                (crossMoveTarget?.type === 'insert' && crossMoveTarget.insertIdx === spIdx);
+
+              // Render images cleanly if active, adjacent, or near viewport
+              const shouldMountImages =
+                isSpActive ||
+                Math.abs(spIdx - activeSpreadIndex) <= 3 ||
+                Boolean(visibleSpreadIds[sp.id]);
+
+              return (
+                <React.Fragment key={sp.id}>
+                  {/* Between-spread drop zone (works for both Filmstrip drag AND placed photo drag!) */}
+                  <div
+                    ref={(el) => {
+                      betweenSlotRefs.current[spIdx] = el;
+                    }}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer.types.includes('text/photo-id')) {
+                        e.preventDefault();
+                        setDropInsertIdx(spIdx);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropInsertIdx === spIdx) setDropInsertIdx(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const photoId = e.dataTransfer.getData('text/photo-id');
+                      setDropInsertIdx(null);
+                      setIsDraggingPhoto(false);
+                      if (photoId) {
+                        insertNewSpreadWithPhoto(photoId, spIdx, 'single-right');
+                      }
+                    }}
+                    className={`w-full transition-all ${
+                      isInsertHovered
+                        ? 'my-3 flex h-12 items-center justify-center rounded-md border-2 border-dashed border-[#2563EB] bg-[#2563EB]/12 text-xs font-medium text-[#2563EB]'
+                        : isDraggingPhoto || isMovingPlacedItem
+                        ? 'my-2 flex h-7 items-center justify-center rounded border border-dashed border-[#D4D4D8] bg-white/60 text-[11px] text-[#71717A]'
+                        : 'h-4'
+                    }`}
+                  >
+                    {isInsertHovered
+                      ? '+ Release here to put photo on a new page'
+                      : isDraggingPhoto || isMovingPlacedItem
+                      ? '+ Drop between pages for a new page'
+                      : null}
+                  </div>
+
+                  {/* Individual Spread Block */}
+                  <div
+                    ref={(el) => {
+                      spreadBlockRefs.current[sp.id] = el;
+                    }}
+                    data-spread-id={sp.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!isSpActive) {
+                        onChangeSpreadIndex(spIdx);
+                        setSelectedItemId(null);
+                        setConfirmRegenManual(false);
+                      }
+                    }}
+                    className="flex w-full flex-col items-center"
+                  >
+                    <div className="mb-2 flex w-full items-center justify-between text-xs text-[#52525B]">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`font-medium ${
+                            isSpActive ? 'text-[#111113]' : 'text-[#52525B]'
+                          }`}
+                        >
+                          {spIdx + 1}. {sp.title || 'Spread'}
+                        </span>
+                        <span className="text-[11px] text-[#71717A] tabular-nums">
+                          ({sp.kind === 'spread' ? '2 pages' : '1 page'})
+                        </span>
+                      </div>
+                      {isCrossHovered && (
+                        <span className="rounded bg-[#2563EB] px-2 py-0.5 text-[11px] font-medium text-white">
+                          Release to move photo here
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className={`vibebook-canvas-scope relative transition-shadow ${
+                        isCrossHovered
+                          ? 'ring-3 ring-[#2563EB] shadow-[0_18px_48px_rgba(37,99,235,0.28)]'
+                          : isSpActive
+                          ? 'ring-2 ring-[#111113]/25 shadow-[0_18px_48px_rgba(0,0,0,0.18)]'
+                          : 'shadow-[0_10px_28px_rgba(0,0,0,0.11)] hover:shadow-[0_14px_36px_rgba(0,0,0,0.16)]'
+                      }`}
+                      style={
+                        {
+                          '--book-bg': project.globalDesign.backgroundColor,
+                          '--book-text': project.globalDesign.textColor,
+                          '--book-margin': `${project.globalDesign.marginMm}px`,
+                          '--book-gap': `${project.globalDesign.gapMm}px`,
+                          '--frame-color': project.globalDesign.frameColor,
+                          '--frame-width': `${project.globalDesign.frameWidthPx}px`,
+                          width: sp.kind === 'spread' ? 'min(100%, 880px)' : 'min(70%, 440px)',
+                          aspectRatio: `${spWMm} / ${spHMm}`,
+                        } as React.CSSProperties
+                      }
+                    >
+                      <div
+                        ref={(el) => {
+                          spreadCanvasRefs.current[sp.id] = el;
+                        }}
+                        onDragOver={(e) => {
+                          if (e.dataTransfer.types.includes('text/photo-id')) {
+                            e.preventDefault();
+                            setDropSpreadIdx(spIdx);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dropSpreadIdx === spIdx) setDropSpreadIdx(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const photoId = e.dataTransfer.getData('text/photo-id');
+                          setIsDraggingPhoto(false);
+                          setDropSpreadIdx(null);
+                          const el = spreadCanvasRefs.current[sp.id];
+                          if (!photoId || !el) return;
+                          const rect = el.getBoundingClientRect();
+                          const dropXPct = ((e.clientX - rect.left) / rect.width) * 100;
+                          const dropYPct = ((e.clientY - rect.top) / rect.height) * 100;
+                          placePhotoOnSpread(photoId, spIdx, dropXPct, dropYPct);
+                        }}
+                        className={`book-spread relative h-full w-full overflow-hidden ${
+                          sp.spreadOverrides?.cssClass || ''
+                        }`}
+                        style={{ backgroundColor: spBg }}
+                      >
+                        {sp.kind === 'spread' ? (
+                          <>
+                            <div
+                              className={`book-page absolute inset-y-0 left-0 w-1/2 ${
+                                sp.leftPageOverrides?.cssClass || ''
+                              }`}
+                              style={{ backgroundColor: spLeftBg }}
+                            />
+                            <div
+                              className={`book-page absolute inset-y-0 right-0 w-1/2 ${
+                                sp.rightPageOverrides?.cssClass || ''
+                              }`}
+                              style={{ backgroundColor: spRightBg }}
+                            />
+                            <div
+                              className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-6 -translate-x-1/2"
+                              style={{
+                                background:
+                                  'linear-gradient(to right, rgba(0,0,0,0), rgba(0,0,0,0.09) 48%, rgba(0,0,0,0.14) 50%, rgba(0,0,0,0.06) 53%, rgba(0,0,0,0))',
+                              }}
+                            />
+                          </>
+                        ) : (
+                          <div
+                            className={`book-page absolute inset-0 ${
+                              sp.rightPageOverrides?.cssClass || ''
+                            }`}
+                            style={{ backgroundColor: spRightBg }}
+                          />
+                        )}
+
+                        {showGuides && (
+                          <div className="pointer-events-none absolute inset-0 z-30">
+                            <div
+                              className="absolute border border-dashed border-[#2563EB]/30"
+                              style={{
+                                left: `${mPctX}%`,
+                                right: `${mPctX}%`,
+                                top: `${mPctY}%`,
+                                bottom: `${mPctY}%`,
+                              }}
+                            />
+                            {sp.kind === 'spread' && (
+                              <div className="absolute inset-y-0 left-1/2 w-px bg-[#2563EB]/35" />
+                            )}
+                          </div>
+                        )}
+
+                        {sp.items.length === 0 && (
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <div className="text-center text-xs text-[#71717A]">
+                              Drag a photograph here from any page or the filmstrip below
+                            </div>
+                          </div>
+                        )}
+
+                        {shouldMountImages &&
+                          [...sp.items]
+                            .sort((a, b) => a.zIndex - b.zIndex)
+                            .map((item) => {
+                              const photo = photosMap[item.photoId];
+                              const isSel = isSpActive && selectedItemId === item.id;
+                              const frameEnabled =
+                                !item.fullBleed &&
+                                (item.frameOverride?.enabled ??
+                                  project.globalDesign.frameEnabled);
+                              const frameWidth =
+                                item.frameOverride?.widthPx ??
+                                project.globalDesign.frameWidthPx;
+                              const frameColor =
+                                item.frameOverride?.color ?? project.globalDesign.frameColor;
+                              const radius = item.fullBleed
+                                ? 0
+                                : item.frameOverride?.radiusPx ??
+                                  project.globalDesign.cornerRadiusPx;
+                              const crop = item.crop || DEFAULT_ITEM_CROP;
+                              const itemRatio = getCroppedPhotoRatio(
+                                photo,
+                                crop,
+                                item.rotationDeg
+                              );
+                              const imgSrc = isSpActive
+                                ? `/api/media/original/${photo?.id}`
+                                : `/api/media/thumb/${photo?.id}`;
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onChangeSpreadIndex(spIdx);
+                                    setSelectedItemId(item.id);
+                                  }}
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    onChangeSpreadIndex(spIdx);
+                                    onOpenCropForItem(sp.id, item);
+                                  }}
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    onChangeSpreadIndex(spIdx);
+                                    setSelectedItemId(item.id);
+                                    setIsMovingPlacedItem(true);
+                                    dragItemRef.current = {
+                                      mode: 'move',
+                                      sourceSpreadId: sp.id,
+                                      sourceSpreadIndex: spIdx,
+                                      itemId: item.id,
+                                      startX: e.clientX,
+                                      startY: e.clientY,
+                                      orig: {
+                                        xPct: item.xPct,
+                                        yPct: item.yPct,
+                                        wPct: item.wPct,
+                                        hPct: item.hPct,
+                                      },
+                                      aspectRatio: itemRatio,
+                                      fullBleed: Boolean(item.fullBleed),
+                                      spreadWMm: spWMm,
+                                      spreadHMm: spHMm,
+                                    };
+                                  }}
+                                  className={`book-photo-frame group absolute cursor-move select-none ${
+                                    item.cssClass || ''
+                                  } ${isSel ? 'ring-2 ring-[#2563EB]' : ''}`}
+                                  style={{
+                                    left: `${item.xPct}%`,
+                                    top: `${item.yPct}%`,
+                                    width: `${item.wPct}%`,
+                                    height: `${item.hPct}%`,
+                                    zIndex: item.zIndex,
+                                    transform: item.rotationDeg
+                                      ? `rotate(${item.rotationDeg}deg)`
+                                      : undefined,
+                                    borderStyle: frameEnabled ? 'solid' : 'none',
+                                    borderWidth: frameEnabled ? `${frameWidth}px` : 0,
+                                    borderColor: frameColor,
+                                    borderRadius: `${radius}px`,
+                                    boxSizing: 'border-box',
+                                  }}
+                                >
+                                  <div className="relative h-full w-full overflow-hidden bg-[#E4E4E7]">
+                                    {photo ? (
+                                      <img
+                                        src={imgSrc}
+                                        alt={photo.filename}
+                                        loading="lazy"
+                                        draggable={false}
+                                        style={computeCroppedImgLayout(
+                                          photo,
+                                          crop,
+                                          item.wPct,
+                                          item.hPct,
+                                          spWMm,
+                                          spHMm
+                                        )}
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center text-xs text-red-600">
+                                        Missing Photo
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {item.caption && (
+                                    <div
+                                      className={`book-caption pointer-events-none mt-1.5 ${
+                                        item.captionPosition === 'overlay-bottom'
+                                          ? 'absolute inset-x-3 bottom-2 text-white drop-shadow'
+                                          : ''
+                                      }`}
+                                    >
+                                      {item.caption}
+                                    </div>
+                                  )}
+
+                                  {isSel &&
+                                    (['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w'] as const).map(
+                                      (h) => (
+                                        <div
+                                          key={h}
+                                          onPointerDown={(e) => {
+                                            e.stopPropagation();
+                                            dragItemRef.current = {
+                                              mode: h,
+                                              sourceSpreadId: sp.id,
+                                              sourceSpreadIndex: spIdx,
+                                              itemId: item.id,
+                                              startX: e.clientX,
+                                              startY: e.clientY,
+                                              orig: {
+                                                xPct: item.xPct,
+                                                yPct: item.yPct,
+                                                wPct: item.wPct,
+                                                hPct: item.hPct,
+                                              },
+                                              aspectRatio: itemRatio,
+                                              fullBleed: Boolean(item.fullBleed),
+                                              spreadWMm: spWMm,
+                                              spreadHMm: spHMm,
+                                            };
+                                          }}
+                                          className={`absolute z-40 h-2.5 w-2.5 rounded-xs border border-[#2563EB] bg-white ${
+                                            h === 'nw'
+                                              ? '-left-1.5 -top-1.5 cursor-nwse-resize'
+                                              : h === 'ne'
+                                              ? '-right-1.5 -top-1.5 cursor-nesw-resize'
+                                              : h === 'sw'
+                                              ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                                              : h === 'se'
+                                              ? '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                                              : h === 'n'
+                                              ? 'left-1/2 -top-1.5 -translate-x-1/2 cursor-ns-resize'
+                                              : h === 's'
+                                              ? 'left-1/2 -bottom-1.5 -translate-x-1/2 cursor-ns-resize'
+                                              : h === 'w'
+                                              ? '-left-1.5 top-1/2 -translate-y-1/2 cursor-ew-resize'
+                                              : '-right-1.5 top-1/2 -translate-y-1/2 cursor-ew-resize'
+                                          }`}
+                                        />
+                                      )
+                                    )}
+                                </div>
+                              );
+                            })}
+                      </div>
+                    </div>
+                  </div>
+                </React.Fragment>
+              );
+            })}
+
+            {/* Bottom Canvas Drop Zones: Create New Page or New Spread */}
+            <div className="mt-6 grid w-full grid-cols-2 gap-3 pb-14">
+              <div
+                ref={(el) => {
+                  endSlotRefs.current.page = el;
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('text/photo-id')) {
+                    e.preventDefault();
+                    setDropEndKind('single-right');
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dropEndKind === 'single-right') setDropEndKind(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const photoId = e.dataTransfer.getData('text/photo-id');
+                  setDropEndKind(null);
+                  setIsDraggingPhoto(false);
+                  if (photoId) {
+                    insertNewSpreadWithPhoto(photoId, spreads.length, 'single-right');
+                  }
+                }}
+                className={`rounded-md border-2 border-dashed py-5 text-center text-xs transition-colors ${
+                  dropEndKind === 'single-right' ||
+                  (crossMoveTarget?.type === 'insert' && crossMoveTarget.kind === 'single-right')
+                    ? 'border-[#2563EB] bg-[#2563EB]/12 font-medium text-[#2563EB]'
+                    : 'border-[#D4D4D8] bg-white/70 text-[#52525B]'
+                }`}
+              >
+                Drop photo here → New Single Page
+              </div>
+              <div
+                ref={(el) => {
+                  endSlotRefs.current.spread = el;
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('text/photo-id')) {
+                    e.preventDefault();
+                    setDropEndKind('spread');
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dropEndKind === 'spread') setDropEndKind(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const photoId = e.dataTransfer.getData('text/photo-id');
+                  setDropEndKind(null);
+                  setIsDraggingPhoto(false);
+                  if (photoId) {
+                    insertNewSpreadWithPhoto(photoId, spreads.length, 'spread');
+                  }
+                }}
+                className={`rounded-md border-2 border-dashed py-5 text-center text-xs transition-colors ${
+                  dropEndKind === 'spread' ||
+                  (crossMoveTarget?.type === 'insert' && crossMoveTarget.kind === 'spread')
+                    ? 'border-[#2563EB] bg-[#2563EB]/12 font-medium text-[#2563EB]'
+                    : 'border-[#D4D4D8] bg-white/70 text-[#52525B]'
+                }`}
+              >
+                Drop photo here → New 2-Page Spread
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Floating Quick Action Bar for Selected Item */}
+        {selectedItem && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute bottom-32 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5 shadow-lg"
+          >
+            <button
+              type="button"
+              onClick={() => onOpenCropForItem(activeSpread.id, selectedItem)}
+              className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+            >
+              <Crop className="h-3.5 w-3.5" />
+              Crop
+            </button>
+
+            {activeSpread.kind === 'spread' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetSide =
+                      selectedItem.xPct + selectedItem.wPct / 2 < 50
+                        ? 'left-page'
+                        : 'right-page';
+                    const isAlreadyOnePage =
+                      selectedBleedScope === 'left-page' ||
+                      selectedBleedScope === 'right-page';
+                    setItemFullBleedMode(
+                      selectedItem,
+                      isAlreadyOnePage ? 'off' : targetSide
+                    );
+                  }}
+                  className={`flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                    selectedBleedScope === 'left-page' ||
+                    selectedBleedScope === 'right-page'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#111113] hover:bg-[#F4F4F5]'
+                  }`}
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  Bleed 1 Page
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setItemFullBleedMode(
+                      selectedItem,
+                      selectedBleedScope === 'spread' ? 'off' : 'spread'
+                    )
+                  }
+                  className={`flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                    selectedBleedScope === 'spread'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#111113] hover:bg-[#F4F4F5]'
+                  }`}
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  Bleed Spread
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  setItemFullBleedMode(
+                    selectedItem,
+                    selectedItem.fullBleed ? 'off' : 'single-page'
+                  )
+                }
+                className={`flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                  selectedItem.fullBleed
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-[#111113] hover:bg-[#F4F4F5]'
+                }`}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                {selectedItem.fullBleed ? 'Exit Full Bleed' : 'Full Bleed'}
+              </button>
+            )}
+
+            {selectedItem.fullBleed && (
+              <button
+                type="button"
+                onClick={() => setItemFullBleedMode(selectedItem, 'off')}
+                className="flex items-center gap-1 rounded border border-[#E4E4E7] px-2 py-1 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+                Framed
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                updateSpread(activeSpread.id, (sp) => ({
+                  ...sp,
+                  manuallyEdited: true,
+                  items: sp.items.map((it) => {
+                    if (it.id !== selectedItem.id) return it;
+                    const nextRot = (it.rotationDeg + 90) % 360;
+                    if (it.fullBleed) return { ...it, rotationDeg: nextRot };
+                    const cx = it.xPct + it.wPct / 2;
+                    const cy = it.yPct + it.hPct / 2;
+                    const r = fitProportionalRect(
+                      photosMap[it.photoId],
+                      it.crop,
+                      nextRot,
+                      Math.max(0, cx - it.wPct / 2),
+                      Math.max(0, cy - it.hPct / 2),
+                      it.wPct,
+                      it.hPct,
+                      spreadWidthMm,
+                      spreadHeightMm,
+                      'center'
+                    );
+                    return { ...it, ...r, rotationDeg: nextRot };
+                  }),
+                }));
+              }}
+              className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              Rotate
+            </button>
+
+            <select
+              value=""
+              onChange={(e) => {
+                const targetId = e.target.value;
+                if (targetId && targetId !== activeSpread.id) {
+                  moveItemToAnotherSpread(activeSpread.id, selectedItem.id, targetId);
+                }
+              }}
+              aria-label="Move photo to another spread"
+              className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 text-[11px] font-medium text-[#111113]"
+            >
+              <option value="">Move to...</option>
+              {spreads.map((sp, i) =>
+                sp.id !== activeSpread.id ? (
+                  <option key={sp.id} value={sp.id}>
+                    {i + 1}. {sp.title || 'Spread'}
+                  </option>
+                ) : null
+              )}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                const dup: SpreadPhotoItem = {
+                  ...selectedItem,
+                  id: `it_${Date.now().toString(36)}`,
+                  xPct: Math.min(85, selectedItem.xPct + 4),
+                  yPct: Math.min(85, selectedItem.yPct + 4),
+                  zIndex: activeSpread.items.length + 1,
+                };
+                updateSpread(activeSpread.id, (sp) => ({
+                  ...sp,
+                  manuallyEdited: true,
+                  items: [...sp.items, dup],
+                }));
+                setSelectedItemId(dup.id);
+              }}
+              className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Duplicate
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                updateSpread(activeSpread.id, (sp) => ({
+                  ...sp,
+                  manuallyEdited: true,
+                  items: sp.items.filter((it) => it.id !== selectedItem.id),
+                }));
+                setSelectedItemId(null);
+              }}
+              className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Remove
+            </button>
+          </div>
+        )}
+
+        {/* Bottom Horizontal Book Photos Filmstrip */}
+        <div className="shrink-0 border-t border-[#D4D4D8] bg-white px-4 py-2.5">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#52525B]">
+            <span>
+              <span className="font-semibold text-[#111113]">
+                Book Photos ({selectedBookPhotos.length})
+              </span>
+              <span className="ml-2">
+                Scroll through spreads above; drag photos onto any page, between spreads for a new page, or drag placed photos directly across spreads.
+              </span>
+            </span>
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {selectedBookPhotos.map((photo) => {
+              const used = usageCounts[photo.id] || 0;
+              return (
+                <div
+                  key={photo.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/photo-id', photo.id);
+                    setIsDraggingPhoto(true);
+                  }}
+                  onDragEnd={() => {
+                    setIsDraggingPhoto(false);
+                    setDropInsertIdx(null);
+                    setDropEndKind(null);
+                    setDropSpreadIdx(null);
+                  }}
+                  className="group relative flex w-24 shrink-0 cursor-grab flex-col rounded border border-[#E4E4E7] bg-[#FAFAFA] p-1 hover:border-[#111113]"
+                >
+                  <div className="relative h-14 w-full overflow-hidden rounded-xs bg-[#EFEFED]">
+                    <img
+                      src={`/api/media/thumb/${photo.id}`}
+                      alt={photo.filename}
+                      className="h-full w-full object-contain"
+                    />
+                    {photo.favourite && (
+                      <Star
+                        className="absolute left-1 top-1 h-3 w-3 text-amber-500 drop-shadow"
+                        fill="currentColor"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => placePhotoOnSpread(photo.id)}
+                      title="Place on active spread"
+                      className="absolute bottom-1 right-1 rounded bg-white/95 p-0.5 text-[#111113] opacity-0 shadow-xs transition-opacity hover:bg-[#111113] hover:text-white group-hover:opacity-100"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-[#52525B] tabular-nums">
+                    <span className="truncate">{photo.filename}</span>
+                    <span className="shrink-0">{used > 0 ? `${used}×` : '0'}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </main>
+
+      {/* Right Inspector */}
+      <aside className="flex w-80 shrink-0 flex-col border-l border-[#D4D4D8] bg-white">
+        <div className="grid grid-cols-2 border-b border-[#E4E4E7] p-1.5">
+          <button
+            type="button"
+            onClick={() => setInspectorTab('design')}
+            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-medium transition-colors ${
+              inspectorTab === 'design'
+                ? 'bg-[#111113] text-white'
+                : 'text-[#52525B] hover:text-[#111113]'
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            Design Controls
+          </button>
+          <button
+            type="button"
+            onClick={() => setInspectorTab('css')}
+            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-medium transition-colors ${
+              inspectorTab === 'css'
+                ? 'bg-[#111113] text-white'
+                : 'text-[#52525B] hover:text-[#111113]'
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+            Custom CSS
+          </button>
+        </div>
+
+        {inspectorTab === 'design' ? (
+          <div className="flex-1 space-y-6 overflow-y-auto p-5 text-xs">
+            {selectedItem && (
+              <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#111113]">Selected Photograph</span>
+                  <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+                    {Math.round(selectedItem.wPct)}% × {Math.round(selectedItem.hPct)}%
+                  </span>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-[11px] text-[#52525B]">
+                    Framing &amp; Full Bleed
+                  </div>
+                  {activeSpread.kind === 'spread' ? (
+                    <div className="grid grid-cols-4 gap-1 rounded bg-[#F4F4F5] p-1">
+                      {(
+                        [
+                          ['off', 'Framed'],
+                          ['left-page', '1 Pg (L)'],
+                          ['right-page', '1 Pg (R)'],
+                          ['spread', 'Spread'],
+                        ] as const
+                      ).map(([scope, label]) => (
+                        <button
+                          key={scope}
+                          type="button"
+                          onClick={() => setItemFullBleedMode(selectedItem, scope)}
+                          className={`rounded py-1 text-[10px] font-medium transition-colors ${
+                            selectedBleedScope === scope
+                              ? 'bg-white text-[#111113] shadow-xs'
+                              : 'text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-1 rounded bg-[#F4F4F5] p-1">
+                      {(
+                        [
+                          ['off', 'Framed'],
+                          ['single-page', 'Full Bleed Page'],
+                        ] as const
+                      ).map(([scope, label]) => (
+                        <button
+                          key={scope}
+                          type="button"
+                          onClick={() => setItemFullBleedMode(selectedItem, scope)}
+                          className={`rounded py-1 text-[11px] font-medium transition-colors ${
+                            selectedBleedScope === scope
+                              ? 'bg-white text-[#111113] shadow-xs'
+                              : 'text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {!selectedItem.fullBleed && (
+                  <div>
+                    <div className="flex justify-between text-[11px] text-[#52525B]">
+                      <span>Proportional Scale (Width)</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round(selectedItem.wPct)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={activeSpread.kind === 'spread' ? 92 : 96}
+                      step={1}
+                      value={Math.round(selectedItem.wPct)}
+                      onChange={(e) =>
+                        scaleFramedItemProportionally(
+                          selectedItem,
+                          Number(e.target.value),
+                          null
+                        )
+                      }
+                      className="mt-1 w-full accent-[#2563EB]"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] text-[#52525B]">X (%)</label>
+                    <input
+                      type="number"
+                      value={selectedItem.xPct}
+                      onChange={(e) =>
+                        updateSpread(activeSpread.id, (sp) => ({
+                          ...sp,
+                          manuallyEdited: true,
+                          items: sp.items.map((it) =>
+                            it.id === selectedItem.id ? { ...it, xPct: Number(e.target.value) } : it
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#52525B]">Y (%)</label>
+                    <input
+                      type="number"
+                      value={selectedItem.yPct}
+                      onChange={(e) =>
+                        updateSpread(activeSpread.id, (sp) => ({
+                          ...sp,
+                          manuallyEdited: true,
+                          items: sp.items.map((it) =>
+                            it.id === selectedItem.id ? { ...it, yPct: Number(e.target.value) } : it
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#52525B]">Width (%)</label>
+                    <input
+                      type="number"
+                      value={selectedItem.wPct}
+                      onChange={(e) =>
+                        scaleFramedItemProportionally(
+                          selectedItem,
+                          Number(e.target.value) || 10,
+                          null
+                        )
+                      }
+                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#52525B]">Height (%)</label>
+                    <input
+                      type="number"
+                      value={selectedItem.hPct}
+                      onChange={(e) =>
+                        scaleFramedItemProportionally(
+                          selectedItem,
+                          null,
+                          Number(e.target.value) || 10
+                        )
+                      }
+                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-[#52525B]">CSS Class Override</label>
+                  <input
+                    type="text"
+                    value={selectedItem.cssClass || ''}
+                    onChange={(e) =>
+                      updateSpread(activeSpread.id, (sp) => ({
+                        ...sp,
+                        items: sp.items.map((it) =>
+                          it.id === selectedItem.id ? { ...it, cssClass: e.target.value } : it
+                        ),
+                      }))
+                    }
+                    placeholder="e.g. frame-gallery photo-monochrome"
+                    className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-[#52525B]">Editorial Caption</label>
+                  <input
+                    type="text"
+                    value={selectedItem.caption || ''}
+                    onChange={(e) =>
+                      updateSpread(activeSpread.id, (sp) => ({
+                        ...sp,
+                        items: sp.items.map((it) =>
+                          it.id === selectedItem.id ? { ...it, caption: e.target.value } : it
+                        ),
+                      }))
+                    }
+                    placeholder="Optional plate caption..."
+                    className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#111113]">Current Spread / Page</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSpread(activeSpread.id, (sp) => ({
+                      ...sp,
+                      kind: sp.kind === 'spread' ? 'single-right' : 'spread',
+                    }))
+                  }
+                  className="text-[11px] font-medium text-[#2563EB] hover:underline"
+                >
+                  Switch to {activeSpread.kind === 'spread' ? 'Single Page' : 'Double Spread'}
+                </button>
+              </div>
+
+              <div>
+                <label className="text-[11px] text-[#52525B]">Spread Title / Chapter</label>
+                <input
+                  type="text"
+                  value={activeSpread.title || ''}
+                  onChange={(e) =>
+                    updateSpread(activeSpread.id, (sp) => ({ ...sp, title: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] text-[#52525B]">
+                    {activeSpread.kind === 'spread' ? 'Left Page Bg' : 'Page Bg'}
+                  </label>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={leftPageBg}
+                      onChange={(e) =>
+                        updateSpread(activeSpread.id, (sp) => ({
+                          ...sp,
+                          leftPageOverrides: {
+                            ...sp.leftPageOverrides,
+                            backgroundColor: e.target.value,
+                          },
+                          ...(sp.kind !== 'spread'
+                            ? {
+                                rightPageOverrides: {
+                                  ...sp.rightPageOverrides,
+                                  backgroundColor: e.target.value,
+                                },
+                              }
+                            : {}),
+                        }))
+                      }
+                      className="h-7 w-9 cursor-pointer rounded border border-[#E4E4E7]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSpread(activeSpread.id, (sp) => ({
+                          ...sp,
+                          leftPageOverrides: undefined,
+                        }))
+                      }
+                      className="text-[10px] text-[#52525B] hover:text-[#111113]"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+                {activeSpread.kind === 'spread' && (
+                  <div>
+                    <label className="text-[11px] text-[#52525B]">Right Page Bg</label>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        value={rightPageBg}
+                        onChange={(e) =>
+                          updateSpread(activeSpread.id, (sp) => ({
+                            ...sp,
+                            rightPageOverrides: {
+                              ...sp.rightPageOverrides,
+                              backgroundColor: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-7 w-9 cursor-pointer rounded border border-[#E4E4E7]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSpread(activeSpread.id, (sp) => ({
+                            ...sp,
+                            rightPageOverrides: undefined,
+                          }))
+                        }
+                        className="text-[10px] text-[#52525B] hover:text-[#111113]"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="text-[11px] text-[#52525B]">Spread CSS Class</label>
+                <input
+                  type="text"
+                  value={activeSpread.spreadOverrides?.cssClass || ''}
+                  onChange={(e) =>
+                    updateSpread(activeSpread.id, (sp) => ({
+                      ...sp,
+                      spreadOverrides: { ...sp.spreadOverrides, cssClass: e.target.value },
+                    }))
+                  }
+                  placeholder="e.g. page-dark or page-linen"
+                  className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-[11px]"
+                />
+              </div>
+
+              {activeSpread.editorialRationale && (
+                <div className="rounded bg-[#F6F6F5] p-2.5 text-[11px] leading-relaxed text-[#52525B]">
+                  <span className="font-medium text-[#111113]">Editorial note: </span>
+                  {activeSpread.editorialRationale}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex items-center gap-1.5 font-semibold text-[#111113]">
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Book-Wide Global Style</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {VISUAL_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateProject({
+                        ...project,
+                        globalDesign: {
+                          ...project.globalDesign,
+                          visualStylePreset: preset.id,
+                          backgroundColor: preset.bg,
+                          textColor: preset.text,
+                          frameEnabled: preset.frameEnabled,
+                          frameWidthPx: preset.frameWidthPx,
+                          frameColor: preset.frameColor,
+                          marginMm: preset.marginMm,
+                          gapMm: preset.gapMm,
+                        },
+                      })
+                    }
+                    className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                      project.globalDesign.visualStylePreset === preset.id
+                        ? 'border-[#2563EB] bg-[#2563EB]/8 text-[#2563EB]'
+                        : 'border-[#E4E4E7] bg-[#FAFAFA] text-[#111113] hover:bg-[#F4F4F5]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="text-[11px] text-[#52525B]">Book Page Bg</label>
+                  <input
+                    type="color"
+                    value={project.globalDesign.backgroundColor}
+                    onChange={(e) =>
+                      onUpdateProject({
+                        ...project,
+                        globalDesign: {
+                          ...project.globalDesign,
+                          backgroundColor: e.target.value,
+                        },
+                      })
+                    }
+                    className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-[#52525B]">Frame Color</label>
+                  <input
+                    type="color"
+                    value={project.globalDesign.frameColor}
+                    onChange={(e) =>
+                      onUpdateProject({
+                        ...project,
+                        globalDesign: {
+                          ...project.globalDesign,
+                          frameColor: e.target.value,
+                        },
+                      })
+                    }
+                    className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
+                  />
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 pt-1 text-[#111113]">
+                <input
+                  type="checkbox"
+                  checked={project.globalDesign.frameEnabled}
+                  onChange={(e) =>
+                    onUpdateProject({
+                      ...project,
+                      globalDesign: {
+                        ...project.globalDesign,
+                        frameEnabled: e.target.checked,
+                      },
+                    })
+                  }
+                  className="h-3.5 w-3.5 accent-[#2563EB]"
+                />
+                <span>Enable borders/frames around photographs</span>
+              </label>
+
+              {project.globalDesign.frameEnabled && (
+                <div>
+                  <div className="flex justify-between text-[11px] text-[#52525B]">
+                    <span>Frame Thickness</span>
+                    <span className="font-mono tabular-nums">
+                      {project.globalDesign.frameWidthPx}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={24}
+                    value={project.globalDesign.frameWidthPx}
+                    onChange={(e) =>
+                      onUpdateProject({
+                        ...project,
+                        globalDesign: {
+                          ...project.globalDesign,
+                          frameWidthPx: Number(e.target.value),
+                        },
+                      })
+                    }
+                    className="mt-1 w-full accent-[#2563EB]"
+                  />
+                </div>
+              )}
+
+              <div>
+                <div className="flex justify-between text-[11px] text-[#52525B]">
+                  <span>Page Margin</span>
+                  <span className="font-mono tabular-nums">
+                    {project.globalDesign.marginMm}mm
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={40}
+                  value={project.globalDesign.marginMm}
+                  onChange={(e) =>
+                    onUpdateProject({
+                      ...project,
+                      globalDesign: {
+                        ...project.globalDesign,
+                        marginMm: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="mt-1 w-full accent-[#2563EB]"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] text-[#52525B]">
+                  <span>Spacing / Gap</span>
+                  <span className="font-mono tabular-nums">
+                    {project.globalDesign.gapMm}mm
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={24}
+                  value={project.globalDesign.gapMm}
+                  onChange={(e) =>
+                    onUpdateProject({
+                      ...project,
+                      globalDesign: {
+                        ...project.globalDesign,
+                        gapMm: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="mt-1 w-full accent-[#2563EB]"
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col overflow-hidden p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#111113]">
+                Scoped Book Stylesheet
+              </span>
+              <button
+                type="button"
+                onClick={() => onUpdateProject({ ...project, customCss: defaultCss })}
+                className="flex items-center gap-1 text-[11px] font-medium text-[#52525B] hover:text-[#111113]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset Defaults
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#52525B]">
+              Target <code className="font-mono text-[#111113]">.book-spread</code>,{' '}
+              <code className="font-mono text-[#111113]">.book-page</code>,{' '}
+              <code className="font-mono text-[#111113]">.book-photo-frame</code>, or define
+              reusable classes to assign in Design Controls.
+            </p>
+            <textarea
+              spellCheck={false}
+              value={project.customCss}
+              onChange={(e) => onUpdateProject({ ...project, customCss: e.target.value })}
+              className="mt-3 flex-1 resize-none rounded-md border border-[#E4E4E7] bg-[#141416] p-3 font-mono text-[11px] leading-relaxed text-[#E4E4E7] focus:border-[#2563EB] focus:outline-none"
+            />
+            <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+              {['page-dark', 'page-linen', 'frame-gallery', 'frame-hairline', 'photo-monochrome'].map(
+                (cls) => (
+                  <button
+                    key={cls}
+                    type="button"
+                    onClick={() => {
+                      if (selectedItem) {
+                        const existing = selectedItem.cssClass || '';
+                        const next = existing.includes(cls)
+                          ? existing.replace(cls, '').trim()
+                          : `${existing} ${cls}`.trim();
+                        updateSpread(activeSpread.id, (sp) => ({
+                          ...sp,
+                          items: sp.items.map((it) =>
+                            it.id === selectedItem.id ? { ...it, cssClass: next } : it
+                          ),
+                        }));
+                      } else {
+                        const existing = activeSpread.spreadOverrides?.cssClass || '';
+                        const next = existing.includes(cls)
+                          ? existing.replace(cls, '').trim()
+                          : `${existing} ${cls}`.trim();
+                        updateSpread(activeSpread.id, (sp) => ({
+                          ...sp,
+                          spreadOverrides: { ...sp.spreadOverrides, cssClass: next },
+                        }));
+                      }
+                    }}
+                    className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 font-mono text-[10px] text-[#111113] hover:bg-[#F4F4F5]"
+                  >
+                    .{cls}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+};
