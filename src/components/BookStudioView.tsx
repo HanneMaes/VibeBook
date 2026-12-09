@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Crop,
@@ -23,6 +27,7 @@ import type {
   BookSpread,
   CropState,
   LibraryPhoto,
+  PhotoPriority,
   SpreadPhotoItem,
   VisualStylePreset,
 } from '../types/studio';
@@ -35,8 +40,13 @@ interface BookStudioViewProps {
   activeSpreadIndex: number;
   onChangeSpreadIndex: (index: number) => void;
   onUpdateProject: (updated: BookProject) => void;
+  onUpdatePhotoMeta?: (
+    photoId: string,
+    patch: { favourite?: boolean; priority?: PhotoPriority; userNotes?: string }
+  ) => Promise<void>;
   onOpenCropForItem: (spreadId: string, item: SpreadPhotoItem) => void;
   onRegenerateSpread: (spreadIndex: number) => Promise<void>;
+  onGoToPrint?: () => void;
 }
 
 const DEFAULT_ITEM_CROP: CropState = {
@@ -244,11 +254,14 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
   activeSpreadIndex,
   onChangeSpreadIndex,
   onUpdateProject,
+  onUpdatePhotoMeta,
   onOpenCropForItem,
   onRegenerateSpread,
+  onGoToPrint,
 }) => {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'design' | 'css'>('design');
+  const [showAdvancedItem, setShowAdvancedItem] = useState(false);
+  const [showCustomCss, setShowCustomCss] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
   const [regenerating, setRegenerating] = useState(false);
   const [confirmRegenManual, setConfirmRegenManual] = useState(false);
@@ -1488,6 +1501,17 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               <LayoutGrid className="h-3 w-3" />
               {regenerating ? 'Reworking...' : 'Auto-Layout Spread'}
             </button>
+
+            {onGoToPrint && (
+              <button
+                type="button"
+                onClick={onGoToPrint}
+                className="flex items-center gap-1 rounded bg-[#111113] px-3 py-1 text-xs font-medium text-white hover:bg-[#27272A] whitespace-nowrap"
+              >
+                <span>Step 4: Print PDF</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -2206,20 +2230,71 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                       alt={photo.filename}
                       className="h-full w-full object-contain"
                     />
-                    {photo.favourite && (
-                      <Star
-                        className="absolute left-1 top-1 h-3 w-3 text-amber-500 drop-shadow"
-                        fill="currentColor"
-                      />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => placePhotoOnSpread(photo.id)}
-                      title="Place on active spread"
-                      className="absolute bottom-1 right-1 rounded bg-white/95 p-0.5 text-[#111113] opacity-0 shadow-xs transition-opacity hover:bg-[#111113] hover:text-white group-hover:opacity-100"
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className={`absolute right-1 top-1 flex items-center gap-0.5 transition-opacity ${
+                        photo.priority !== 'standard'
+                          ? 'opacity-100'
+                          : 'opacity-85 sm:opacity-0 group-hover:opacity-100'
+                      }`}
                     >
-                      <Plus className="h-3 w-3" />
-                    </button>
+                      {onUpdatePhotoMeta && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdatePhotoMeta(photo.id, {
+                                priority: photo.priority === 'hero' ? 'standard' : 'hero',
+                              })
+                            }
+                            title={
+                              photo.priority === 'hero'
+                                ? '2-Page Spread active (click to reset)'
+                                : 'Mark as 2-Page Spread'
+                            }
+                            className={`rounded p-0.5 shadow-xs transition-colors ${
+                              photo.priority === 'hero'
+                                ? 'bg-[#2563EB] text-white'
+                                : 'bg-white/95 text-[#111113] hover:bg-[#2563EB] hover:text-white'
+                            }`}
+                          >
+                            <BookOpen className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdatePhotoMeta(photo.id, {
+                                priority:
+                                  photo.priority === 'favourite' ? 'standard' : 'favourite',
+                              })
+                            }
+                            title={
+                              photo.priority === 'favourite'
+                                ? 'Favourite active (solo page — click to reset)'
+                                : 'Favourite (solo page)'
+                            }
+                            className={`rounded p-0.5 shadow-xs transition-colors ${
+                              photo.priority === 'favourite'
+                                ? 'bg-[#111113] text-amber-300'
+                                : 'bg-white/95 text-[#111113] hover:bg-[#111113] hover:text-amber-300'
+                            }`}
+                          >
+                            <Star
+                              className="h-3 w-3"
+                              fill={photo.priority === 'favourite' ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => placePhotoOnSpread(photo.id)}
+                        title="Add to active spread"
+                        className="rounded bg-white/95 p-0.5 text-[#111113] shadow-xs transition-colors hover:bg-[#111113] hover:text-white"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-[#52525B] tabular-nums">
                     <span className="truncate">{photo.filename}</span>
@@ -2232,283 +2307,317 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         </div>
       </main>
 
-      {/* Right Inspector */}
+      {/* Right Inspector — Clean Controls First, Technical Options Collapsed */}
       <aside className="flex w-80 shrink-0 flex-col border-l border-[#D4D4D8] bg-white">
-        <div className="grid grid-cols-2 border-b border-[#E4E4E7] p-1.5">
-          <button
-            type="button"
-            onClick={() => setInspectorTab('design')}
-            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-medium transition-colors ${
-              inspectorTab === 'design'
-                ? 'bg-[#111113] text-white'
-                : 'text-[#52525B] hover:text-[#111113]'
-            }`}
-          >
+        <div className="flex items-center justify-between border-b border-[#E4E4E7] px-5 py-3">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111113]">
             <Palette className="h-3.5 w-3.5" />
-            Design Controls
-          </button>
-          <button
-            type="button"
-            onClick={() => setInspectorTab('css')}
-            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-medium transition-colors ${
-              inspectorTab === 'css'
-                ? 'bg-[#111113] text-white'
-                : 'text-[#52525B] hover:text-[#111113]'
-            }`}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            Custom CSS
-          </button>
+            <span>Step 3 · Page &amp; Book Style</span>
+          </div>
         </div>
 
-        {inspectorTab === 'design' ? (
-          <div className="flex-1 space-y-6 overflow-y-auto p-5 text-xs">
-            {selectedItem && (
-              <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#111113]">Selected Photograph</span>
-                  <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
-                    {Math.round(selectedItem.wPct)}% × {Math.round(selectedItem.hPct)}%
-                  </span>
-                </div>
-
-                <div>
-                  <div className="mb-1.5 text-[11px] text-[#52525B]">
-                    Framing &amp; Full Bleed
-                  </div>
-                  {activeSpread.kind === 'spread' ? (
-                    <div className="grid grid-cols-4 gap-1 rounded bg-[#F4F4F5] p-1">
-                      {(
-                        [
-                          ['off', 'Framed'],
-                          ['left-page', '1 Pg (L)'],
-                          ['right-page', '1 Pg (R)'],
-                          ['spread', 'Spread'],
-                        ] as const
-                      ).map(([scope, label]) => (
-                        <button
-                          key={scope}
-                          type="button"
-                          onClick={() => setItemFullBleedMode(selectedItem, scope)}
-                          className={`rounded py-1 text-[10px] font-medium transition-colors ${
-                            selectedBleedScope === scope
-                              ? 'bg-white text-[#111113] shadow-xs'
-                              : 'text-[#52525B] hover:text-[#111113]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-1 rounded bg-[#F4F4F5] p-1">
-                      {(
-                        [
-                          ['off', 'Framed'],
-                          ['single-page', 'Full Bleed Page'],
-                        ] as const
-                      ).map(([scope, label]) => (
-                        <button
-                          key={scope}
-                          type="button"
-                          onClick={() => setItemFullBleedMode(selectedItem, scope)}
-                          className={`rounded py-1 text-[11px] font-medium transition-colors ${
-                            selectedBleedScope === scope
-                              ? 'bg-white text-[#111113] shadow-xs'
-                              : 'text-[#52525B] hover:text-[#111113]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {!selectedItem.fullBleed && (
-                  <div>
-                    <div className="flex justify-between text-[11px] text-[#52525B]">
-                      <span>Proportional Scale (Width)</span>
-                      <span className="font-mono tabular-nums">
-                        {Math.round(selectedItem.wPct)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={10}
-                      max={activeSpread.kind === 'spread' ? 92 : 96}
-                      step={1}
-                      value={Math.round(selectedItem.wPct)}
-                      onChange={(e) =>
-                        scaleFramedItemProportionally(
-                          selectedItem,
-                          Number(e.target.value),
-                          null
-                        )
-                      }
-                      className="mt-1 w-full accent-[#2563EB]"
-                    />
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] text-[#52525B]">X (%)</label>
-                    <input
-                      type="number"
-                      value={selectedItem.xPct}
-                      onChange={(e) =>
-                        updateSpread(activeSpread.id, (sp) => ({
-                          ...sp,
-                          manuallyEdited: true,
-                          items: sp.items.map((it) =>
-                            it.id === selectedItem.id ? { ...it, xPct: Number(e.target.value) } : it
-                          ),
-                        }))
-                      }
-                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#52525B]">Y (%)</label>
-                    <input
-                      type="number"
-                      value={selectedItem.yPct}
-                      onChange={(e) =>
-                        updateSpread(activeSpread.id, (sp) => ({
-                          ...sp,
-                          manuallyEdited: true,
-                          items: sp.items.map((it) =>
-                            it.id === selectedItem.id ? { ...it, yPct: Number(e.target.value) } : it
-                          ),
-                        }))
-                      }
-                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#52525B]">Width (%)</label>
-                    <input
-                      type="number"
-                      value={selectedItem.wPct}
-                      onChange={(e) =>
-                        scaleFramedItemProportionally(
-                          selectedItem,
-                          Number(e.target.value) || 10,
-                          null
-                        )
-                      }
-                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#52525B]">Height (%)</label>
-                    <input
-                      type="number"
-                      value={selectedItem.hPct}
-                      onChange={(e) =>
-                        scaleFramedItemProportionally(
-                          selectedItem,
-                          null,
-                          Number(e.target.value) || 10
-                        )
-                      }
-                      className="mt-1 w-full rounded border border-[#E4E4E7] px-2 py-1 font-mono tabular-nums"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-[#52525B]">CSS Class Override</label>
-                  <input
-                    type="text"
-                    value={selectedItem.cssClass || ''}
-                    onChange={(e) =>
-                      updateSpread(activeSpread.id, (sp) => ({
-                        ...sp,
-                        items: sp.items.map((it) =>
-                          it.id === selectedItem.id ? { ...it, cssClass: e.target.value } : it
-                        ),
-                      }))
-                    }
-                    placeholder="e.g. frame-gallery photo-monochrome"
-                    className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-[11px]"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-[#52525B]">Editorial Caption</label>
-                  <input
-                    type="text"
-                    value={selectedItem.caption || ''}
-                    onChange={(e) =>
-                      updateSpread(activeSpread.id, (sp) => ({
-                        ...sp,
-                        items: sp.items.map((it) =>
-                          it.id === selectedItem.id ? { ...it, caption: e.target.value } : it
-                        ),
-                      }))
-                    }
-                    placeholder="Optional plate caption..."
-                    className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-              </div>
-            )}
-
+        <div className="flex-1 space-y-6 overflow-y-auto p-5 text-xs">
+          {selectedItem && (
             <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#111113]">Current Spread / Page</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateSpread(activeSpread.id, (sp) => ({
-                      ...sp,
-                      kind: sp.kind === 'spread' ? 'single-right' : 'spread',
-                    }))
-                  }
-                  className="text-[11px] font-medium text-[#2563EB] hover:underline"
-                >
-                  Switch to {activeSpread.kind === 'spread' ? 'Single Page' : 'Double Spread'}
-                </button>
+                <span className="font-semibold text-[#111113]">Selected Photo</span>
+                <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+                  {Math.round(selectedItem.wPct)}% × {Math.round(selectedItem.hPct)}%
+                </span>
               </div>
 
               <div>
-                <label className="text-[11px] text-[#52525B]">Spread Title / Chapter</label>
+                <div className="mb-1.5 text-[11px] text-[#52525B]">
+                  Framing &amp; Full Bleed
+                </div>
+                {activeSpread.kind === 'spread' ? (
+                  <div className="grid grid-cols-4 gap-1 rounded bg-[#F4F4F5] p-1">
+                    {(
+                      [
+                        ['off', 'Framed'],
+                        ['left-page', '1 Pg (L)'],
+                        ['right-page', '1 Pg (R)'],
+                        ['spread', 'Spread'],
+                      ] as const
+                    ).map(([scope, label]) => (
+                      <button
+                        key={scope}
+                        type="button"
+                        onClick={() => setItemFullBleedMode(selectedItem, scope)}
+                        className={`rounded py-1 text-[10px] font-medium transition-colors ${
+                          selectedBleedScope === scope
+                            ? 'bg-white text-[#111113] shadow-xs'
+                            : 'text-[#52525B] hover:text-[#111113]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1 rounded bg-[#F4F4F5] p-1">
+                    {(
+                      [
+                        ['off', 'Framed'],
+                        ['single-page', 'Full Bleed Page'],
+                      ] as const
+                    ).map(([scope, label]) => (
+                      <button
+                        key={scope}
+                        type="button"
+                        onClick={() => setItemFullBleedMode(selectedItem, scope)}
+                        className={`rounded py-1 text-[11px] font-medium transition-colors ${
+                          selectedBleedScope === scope
+                            ? 'bg-white text-[#111113] shadow-xs'
+                            : 'text-[#52525B] hover:text-[#111113]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {!selectedItem.fullBleed && (
+                <div>
+                  <div className="flex justify-between text-[11px] text-[#52525B]">
+                    <span>Photo Size</span>
+                    <span className="font-mono tabular-nums">
+                      {Math.round(selectedItem.wPct)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={activeSpread.kind === 'spread' ? 92 : 96}
+                    step={1}
+                    value={Math.round(selectedItem.wPct)}
+                    onChange={(e) =>
+                      scaleFramedItemProportionally(
+                        selectedItem,
+                        Number(e.target.value),
+                        null
+                      )
+                    }
+                    className="mt-1 w-full accent-[#2563EB]"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="text-[11px] text-[#52525B]">Caption</label>
                 <input
                   type="text"
-                  value={activeSpread.title || ''}
+                  value={selectedItem.caption || ''}
                   onChange={(e) =>
-                    updateSpread(activeSpread.id, (sp) => ({ ...sp, title: e.target.value }))
+                    updateSpread(activeSpread.id, (sp) => ({
+                      ...sp,
+                      items: sp.items.map((it) =>
+                        it.id === selectedItem.id ? { ...it, caption: e.target.value } : it
+                      ),
+                    }))
                   }
+                  placeholder="Optional caption..."
                   className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 text-xs"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedItem((v) => !v)}
+                  className="flex items-center gap-1 text-[11px] font-medium text-[#52525B] hover:text-[#111113]"
+                >
+                  {showAdvancedItem ? (
+                    <ChevronUp className="h-3 w-3" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" />
+                  )}
+                  <span>Exact Coordinates &amp; CSS</span>
+                </button>
+                {showAdvancedItem && (
+                  <div className="mt-2.5 space-y-2.5 rounded border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] text-[#52525B]">X (%)</label>
+                        <input
+                          type="number"
+                          value={selectedItem.xPct}
+                          onChange={(e) =>
+                            updateSpread(activeSpread.id, (sp) => ({
+                              ...sp,
+                              manuallyEdited: true,
+                              items: sp.items.map((it) =>
+                                it.id === selectedItem.id
+                                  ? { ...it, xPct: Number(e.target.value) }
+                                  : it
+                              ),
+                            }))
+                          }
+                          className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#52525B]">Y (%)</label>
+                        <input
+                          type="number"
+                          value={selectedItem.yPct}
+                          onChange={(e) =>
+                            updateSpread(activeSpread.id, (sp) => ({
+                              ...sp,
+                              manuallyEdited: true,
+                              items: sp.items.map((it) =>
+                                it.id === selectedItem.id
+                                  ? { ...it, yPct: Number(e.target.value) }
+                                  : it
+                              ),
+                            }))
+                          }
+                          className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#52525B]">Width (%)</label>
+                        <input
+                          type="number"
+                          value={selectedItem.wPct}
+                          onChange={(e) =>
+                            scaleFramedItemProportionally(
+                              selectedItem,
+                              Number(e.target.value) || 10,
+                              null
+                            )
+                          }
+                          className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#52525B]">Height (%)</label>
+                        <input
+                          type="number"
+                          value={selectedItem.hPct}
+                          onChange={(e) =>
+                            scaleFramedItemProportionally(
+                              selectedItem,
+                              null,
+                              Number(e.target.value) || 10
+                            )
+                          }
+                          className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 font-mono tabular-nums"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-[#52525B]">CSS Class</label>
+                      <input
+                        type="text"
+                        value={selectedItem.cssClass || ''}
+                        onChange={(e) =>
+                          updateSpread(activeSpread.id, (sp) => ({
+                            ...sp,
+                            items: sp.items.map((it) =>
+                              it.id === selectedItem.id
+                                ? { ...it, cssClass: e.target.value }
+                                : it
+                            ),
+                          }))
+                        }
+                        placeholder="e.g. frame-gallery photo-monochrome"
+                        className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 font-mono text-[11px]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[#111113]">Current Spread / Page</span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateSpread(activeSpread.id, (sp) => ({
+                    ...sp,
+                    kind: sp.kind === 'spread' ? 'single-right' : 'spread',
+                  }))
+                }
+                className="text-[11px] font-medium text-[#2563EB] hover:underline"
+              >
+                Switch to {activeSpread.kind === 'spread' ? 'Single Page' : '2-Page Spread'}
+              </button>
+            </div>
+
+            <div>
+              <label className="text-[11px] text-[#52525B]">Spread Title</label>
+              <input
+                type="text"
+                value={activeSpread.title || ''}
+                onChange={(e) =>
+                  updateSpread(activeSpread.id, (sp) => ({ ...sp, title: e.target.value }))
+                }
+                className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] text-[#52525B]">
+                  {activeSpread.kind === 'spread' ? 'Left Page Color' : 'Page Color'}
+                </label>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    value={leftPageBg}
+                    onChange={(e) =>
+                      updateSpread(activeSpread.id, (sp) => ({
+                        ...sp,
+                        leftPageOverrides: {
+                          ...sp.leftPageOverrides,
+                          backgroundColor: e.target.value,
+                        },
+                        ...(sp.kind !== 'spread'
+                          ? {
+                              rightPageOverrides: {
+                                ...sp.rightPageOverrides,
+                                backgroundColor: e.target.value,
+                              },
+                            }
+                          : {}),
+                      }))
+                    }
+                    className="h-7 w-9 cursor-pointer rounded border border-[#E4E4E7]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSpread(activeSpread.id, (sp) => ({
+                        ...sp,
+                        leftPageOverrides: undefined,
+                      }))
+                    }
+                    className="text-[10px] text-[#52525B] hover:text-[#111113]"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+              {activeSpread.kind === 'spread' && (
                 <div>
-                  <label className="text-[11px] text-[#52525B]">
-                    {activeSpread.kind === 'spread' ? 'Left Page Bg' : 'Page Bg'}
-                  </label>
+                  <label className="text-[11px] text-[#52525B]">Right Page Color</label>
                   <div className="mt-1 flex items-center gap-1.5">
                     <input
                       type="color"
-                      value={leftPageBg}
+                      value={rightPageBg}
                       onChange={(e) =>
                         updateSpread(activeSpread.id, (sp) => ({
                           ...sp,
-                          leftPageOverrides: {
-                            ...sp.leftPageOverrides,
+                          rightPageOverrides: {
+                            ...sp.rightPageOverrides,
                             backgroundColor: e.target.value,
                           },
-                          ...(sp.kind !== 'spread'
-                            ? {
-                                rightPageOverrides: {
-                                  ...sp.rightPageOverrides,
-                                  backgroundColor: e.target.value,
-                                },
-                              }
-                            : {}),
                         }))
                       }
                       className="h-7 w-9 cursor-pointer rounded border border-[#E4E4E7]"
@@ -2518,7 +2627,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                       onClick={() =>
                         updateSpread(activeSpread.id, (sp) => ({
                           ...sp,
-                          leftPageOverrides: undefined,
+                          rightPageOverrides: undefined,
                         }))
                       }
                       className="text-[10px] text-[#52525B] hover:text-[#111113]"
@@ -2527,301 +2636,283 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                     </button>
                   </div>
                 </div>
-                {activeSpread.kind === 'spread' && (
-                  <div>
-                    <label className="text-[11px] text-[#52525B]">Right Page Bg</label>
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <input
-                        type="color"
-                        value={rightPageBg}
-                        onChange={(e) =>
-                          updateSpread(activeSpread.id, (sp) => ({
-                            ...sp,
-                            rightPageOverrides: {
-                              ...sp.rightPageOverrides,
-                              backgroundColor: e.target.value,
-                            },
-                          }))
-                        }
-                        className="h-7 w-9 cursor-pointer rounded border border-[#E4E4E7]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateSpread(activeSpread.id, (sp) => ({
-                            ...sp,
-                            rightPageOverrides: undefined,
-                          }))
-                        }
-                        className="text-[10px] text-[#52525B] hover:text-[#111113]"
-                      >
-                        Reset
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="text-[11px] text-[#52525B]">Spread CSS Class</label>
-                <input
-                  type="text"
-                  value={activeSpread.spreadOverrides?.cssClass || ''}
-                  onChange={(e) =>
-                    updateSpread(activeSpread.id, (sp) => ({
-                      ...sp,
-                      spreadOverrides: { ...sp.spreadOverrides, cssClass: e.target.value },
-                    }))
-                  }
-                  placeholder="e.g. page-dark or page-linen"
-                  className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-[11px]"
-                />
-              </div>
-
-              {activeSpread.editorialRationale && (
-                <div className="rounded bg-[#F6F6F5] p-2.5 text-[11px] leading-relaxed text-[#52525B]">
-                  <span className="font-medium text-[#111113]">Editorial note: </span>
-                  {activeSpread.editorialRationale}
-                </div>
               )}
             </div>
+          </div>
 
-            <div className="space-y-3">
-              <div className="flex items-center gap-1.5 font-semibold text-[#111113]">
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Book-Wide Global Style</span>
-              </div>
+          <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
+            <div className="flex items-center gap-1.5 font-semibold text-[#111113]">
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>Book Style (All Pages)</span>
+            </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
-                {VISUAL_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() =>
-                      onUpdateProject({
-                        ...project,
-                        globalDesign: {
-                          ...project.globalDesign,
-                          visualStylePreset: preset.id,
-                          backgroundColor: preset.bg,
-                          textColor: preset.text,
-                          frameEnabled: preset.frameEnabled,
-                          frameWidthPx: preset.frameWidthPx,
-                          frameColor: preset.frameColor,
-                          marginMm: preset.marginMm,
-                          gapMm: preset.gapMm,
-                        },
-                      })
-                    }
-                    className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
-                      project.globalDesign.visualStylePreset === preset.id
-                        ? 'border-[#2563EB] bg-[#2563EB]/8 text-[#2563EB]'
-                        : 'border-[#E4E4E7] bg-[#FAFAFA] text-[#111113] hover:bg-[#F4F4F5]'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {VISUAL_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    onUpdateProject({
+                      ...project,
+                      globalDesign: {
+                        ...project.globalDesign,
+                        visualStylePreset: preset.id,
+                        backgroundColor: preset.bg,
+                        textColor: preset.text,
+                        frameEnabled: preset.frameEnabled,
+                        frameWidthPx: preset.frameWidthPx,
+                        frameColor: preset.frameColor,
+                        marginMm: preset.marginMm,
+                        gapMm: preset.gapMm,
+                      },
+                    })
+                  }
+                  className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    project.globalDesign.visualStylePreset === preset.id
+                      ? 'border-[#2563EB] bg-[#2563EB]/8 text-[#2563EB]'
+                      : 'border-[#E4E4E7] bg-[#FAFAFA] text-[#111113] hover:bg-[#F4F4F5]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
 
-              <div className="grid grid-cols-2 gap-3 pt-1">
-                <div>
-                  <label className="text-[11px] text-[#52525B]">Book Page Bg</label>
-                  <input
-                    type="color"
-                    value={project.globalDesign.backgroundColor}
-                    onChange={(e) =>
-                      onUpdateProject({
-                        ...project,
-                        globalDesign: {
-                          ...project.globalDesign,
-                          backgroundColor: e.target.value,
-                        },
-                      })
-                    }
-                    className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-[#52525B]">Frame Color</label>
-                  <input
-                    type="color"
-                    value={project.globalDesign.frameColor}
-                    onChange={(e) =>
-                      onUpdateProject({
-                        ...project,
-                        globalDesign: {
-                          ...project.globalDesign,
-                          frameColor: e.target.value,
-                        },
-                      })
-                    }
-                    className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
-                  />
-                </div>
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2 pt-1 text-[#111113]">
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="text-[11px] text-[#52525B]">Book Page Color</label>
                 <input
-                  type="checkbox"
-                  checked={project.globalDesign.frameEnabled}
+                  type="color"
+                  value={project.globalDesign.backgroundColor}
                   onChange={(e) =>
                     onUpdateProject({
                       ...project,
                       globalDesign: {
                         ...project.globalDesign,
-                        frameEnabled: e.target.checked,
+                        backgroundColor: e.target.value,
                       },
                     })
                   }
-                  className="h-3.5 w-3.5 accent-[#2563EB]"
+                  className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
                 />
-                <span>Enable borders/frames around photographs</span>
-              </label>
-
-              {project.globalDesign.frameEnabled && (
-                <div>
-                  <div className="flex justify-between text-[11px] text-[#52525B]">
-                    <span>Frame Thickness</span>
-                    <span className="font-mono tabular-nums">
-                      {project.globalDesign.frameWidthPx}px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1}
-                    max={24}
-                    value={project.globalDesign.frameWidthPx}
-                    onChange={(e) =>
-                      onUpdateProject({
-                        ...project,
-                        globalDesign: {
-                          ...project.globalDesign,
-                          frameWidthPx: Number(e.target.value),
-                        },
-                      })
-                    }
-                    className="mt-1 w-full accent-[#2563EB]"
-                  />
-                </div>
-              )}
-
+              </div>
               <div>
-                <div className="flex justify-between text-[11px] text-[#52525B]">
-                  <span>Page Margin</span>
-                  <span className="font-mono tabular-nums">
-                    {project.globalDesign.marginMm}mm
-                  </span>
-                </div>
+                <label className="text-[11px] text-[#52525B]">Border Color</label>
                 <input
-                  type="range"
-                  min={0}
-                  max={40}
-                  value={project.globalDesign.marginMm}
+                  type="color"
+                  value={project.globalDesign.frameColor}
                   onChange={(e) =>
                     onUpdateProject({
                       ...project,
                       globalDesign: {
                         ...project.globalDesign,
-                        marginMm: Number(e.target.value),
+                        frameColor: e.target.value,
                       },
                     })
                   }
-                  className="mt-1 w-full accent-[#2563EB]"
+                  className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
                 />
               </div>
+            </div>
 
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[#111113]">
+              <input
+                type="checkbox"
+                checked={project.globalDesign.frameEnabled}
+                onChange={(e) =>
+                  onUpdateProject({
+                    ...project,
+                    globalDesign: {
+                      ...project.globalDesign,
+                      frameEnabled: e.target.checked,
+                    },
+                  })
+                }
+                className="h-3.5 w-3.5 accent-[#2563EB]"
+              />
+              <span>Photo borders / frames</span>
+            </label>
+
+            {project.globalDesign.frameEnabled && (
               <div>
                 <div className="flex justify-between text-[11px] text-[#52525B]">
-                  <span>Spacing / Gap</span>
+                  <span>Border Width</span>
                   <span className="font-mono tabular-nums">
-                    {project.globalDesign.gapMm}mm
+                    {project.globalDesign.frameWidthPx}px
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={0}
+                  min={1}
                   max={24}
-                  value={project.globalDesign.gapMm}
+                  value={project.globalDesign.frameWidthPx}
                   onChange={(e) =>
                     onUpdateProject({
                       ...project,
                       globalDesign: {
                         ...project.globalDesign,
-                        gapMm: Number(e.target.value),
+                        frameWidthPx: Number(e.target.value),
                       },
                     })
                   }
                   className="mt-1 w-full accent-[#2563EB]"
                 />
               </div>
+            )}
+
+            <div>
+              <div className="flex justify-between text-[11px] text-[#52525B]">
+                <span>Page Margin</span>
+                <span className="font-mono tabular-nums">
+                  {project.globalDesign.marginMm}mm
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={40}
+                value={project.globalDesign.marginMm}
+                onChange={(e) =>
+                  onUpdateProject({
+                    ...project,
+                    globalDesign: {
+                      ...project.globalDesign,
+                      marginMm: Number(e.target.value),
+                    },
+                  })
+                }
+                className="mt-1 w-full accent-[#2563EB]"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] text-[#52525B]">
+                <span>Photo Spacing</span>
+                <span className="font-mono tabular-nums">
+                  {project.globalDesign.gapMm}mm
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={24}
+                value={project.globalDesign.gapMm}
+                onChange={(e) =>
+                  onUpdateProject({
+                    ...project,
+                    globalDesign: {
+                      ...project.globalDesign,
+                      gapMm: Number(e.target.value),
+                    },
+                  })
+                }
+                className="mt-1 w-full accent-[#2563EB]"
+              />
             </div>
           </div>
-        ) : (
-          <div className="flex flex-1 flex-col overflow-hidden p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#111113]">
-                Scoped Book Stylesheet
+
+          {/* Collapsible Advanced Custom CSS */}
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowCustomCss((v) => !v)}
+              className="flex w-full items-center justify-between text-xs font-medium text-[#52525B] hover:text-[#111113]"
+            >
+              <span className="flex items-center gap-1.5">
+                <Code2 className="h-3.5 w-3.5" />
+                <span>Advanced &amp; Custom CSS</span>
               </span>
-              <button
-                type="button"
-                onClick={() => onUpdateProject({ ...project, customCss: defaultCss })}
-                className="flex items-center gap-1 text-[11px] font-medium text-[#52525B] hover:text-[#111113]"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Reset Defaults
-              </button>
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-[#52525B]">
-              Target <code className="font-mono text-[#111113]">.book-spread</code>,{' '}
-              <code className="font-mono text-[#111113]">.book-page</code>,{' '}
-              <code className="font-mono text-[#111113]">.book-photo-frame</code>, or define
-              reusable classes to assign in Design Controls.
-            </p>
-            <textarea
-              spellCheck={false}
-              value={project.customCss}
-              onChange={(e) => onUpdateProject({ ...project, customCss: e.target.value })}
-              className="mt-3 flex-1 resize-none rounded-md border border-[#E4E4E7] bg-[#141416] p-3 font-mono text-[11px] leading-relaxed text-[#E4E4E7] focus:border-[#2563EB] focus:outline-none"
-            />
-            <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
-              {['page-dark', 'page-linen', 'frame-gallery', 'frame-hairline', 'photo-monochrome'].map(
-                (cls) => (
-                  <button
-                    key={cls}
-                    type="button"
-                    onClick={() => {
-                      if (selectedItem) {
-                        const existing = selectedItem.cssClass || '';
-                        const next = existing.includes(cls)
-                          ? existing.replace(cls, '').trim()
-                          : `${existing} ${cls}`.trim();
-                        updateSpread(activeSpread.id, (sp) => ({
-                          ...sp,
-                          items: sp.items.map((it) =>
-                            it.id === selectedItem.id ? { ...it, cssClass: next } : it
-                          ),
-                        }));
-                      } else {
-                        const existing = activeSpread.spreadOverrides?.cssClass || '';
-                        const next = existing.includes(cls)
-                          ? existing.replace(cls, '').trim()
-                          : `${existing} ${cls}`.trim();
-                        updateSpread(activeSpread.id, (sp) => ({
-                          ...sp,
-                          spreadOverrides: { ...sp.spreadOverrides, cssClass: next },
-                        }));
-                      }
-                    }}
-                    className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 font-mono text-[10px] text-[#111113] hover:bg-[#F4F4F5]"
-                  >
-                    .{cls}
-                  </button>
-                )
+              {showCustomCss ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
               )}
-            </div>
+            </button>
+
+            {showCustomCss && (
+              <div className="space-y-3 pt-1">
+                <div>
+                  <label className="text-[11px] text-[#52525B]">Spread CSS Class</label>
+                  <input
+                    type="text"
+                    value={activeSpread.spreadOverrides?.cssClass || ''}
+                    onChange={(e) =>
+                      updateSpread(activeSpread.id, (sp) => ({
+                        ...sp,
+                        spreadOverrides: { ...sp.spreadOverrides, cssClass: e.target.value },
+                      }))
+                    }
+                    placeholder="e.g. page-dark or page-linen"
+                    className="mt-1 w-full rounded border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#111113]">
+                    Book Stylesheet
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateProject({ ...project, customCss: defaultCss })}
+                    className="flex items-center gap-1 text-[11px] text-[#52525B] hover:text-[#111113]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset
+                  </button>
+                </div>
+
+                <textarea
+                  spellCheck={false}
+                  rows={8}
+                  value={project.customCss}
+                  onChange={(e) => onUpdateProject({ ...project, customCss: e.target.value })}
+                  className="w-full rounded-md border border-[#E4E4E7] bg-[#141416] p-2.5 font-mono text-[11px] leading-relaxed text-[#E4E4E7] focus:border-[#2563EB] focus:outline-none"
+                />
+
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {[
+                    'page-dark',
+                    'page-linen',
+                    'frame-gallery',
+                    'frame-hairline',
+                    'photo-monochrome',
+                  ].map((cls) => (
+                    <button
+                      key={cls}
+                      type="button"
+                      onClick={() => {
+                        if (selectedItem) {
+                          const existing = selectedItem.cssClass || '';
+                          const next = existing.includes(cls)
+                            ? existing.replace(cls, '').trim()
+                            : `${existing} ${cls}`.trim();
+                          updateSpread(activeSpread.id, (sp) => ({
+                            ...sp,
+                            items: sp.items.map((it) =>
+                              it.id === selectedItem.id ? { ...it, cssClass: next } : it
+                            ),
+                          }));
+                        } else {
+                          const existing = activeSpread.spreadOverrides?.cssClass || '';
+                          const next = existing.includes(cls)
+                            ? existing.replace(cls, '').trim()
+                            : `${existing} ${cls}`.trim();
+                          updateSpread(activeSpread.id, (sp) => ({
+                            ...sp,
+                            spreadOverrides: { ...sp.spreadOverrides, cssClass: next },
+                          }));
+                        }
+                      }}
+                      className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 font-mono text-[10px] text-[#111113] hover:bg-[#F4F4F5]"
+                    >
+                      .{cls}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </aside>
     </div>
   );

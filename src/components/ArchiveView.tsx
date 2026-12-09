@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   BookOpen,
   CheckSquare,
   Crop,
   FolderPlus,
+  Plus,
   RefreshCw,
-  Square,
   Star,
   Trash2,
   X,
@@ -32,6 +33,7 @@ interface ArchiveViewProps {
   onSelectAllInViewForBook: (photoIds: string[], include: boolean) => void;
   onOpenRelocation: () => void;
   onOpenCropForPhoto: (photo: LibraryPhoto) => void;
+  onGoToNextStep: () => void;
 }
 
 type FilterMode = 'all' | 'favourites' | 'heroes' | 'in-book' | 'unresolved';
@@ -48,6 +50,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   onSelectAllInViewForBook,
   onOpenRelocation,
   onOpenCropForPhoto,
+  onGoToNextStep,
 }) => {
   const [selectedRootId, setSelectedRootId] = useState<string>('all');
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
@@ -56,6 +59,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [rescanningId, setRescanningId] = useState<string | null>(null);
+  const [showExif, setShowExif] = useState(false);
 
   const allPhotos = useMemo(() => Object.values(library.photos), [library.photos]);
   const unresolvedCount = useMemo(
@@ -283,8 +287,28 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
       {/* Main Contact Sheet */}
       <main className="flex flex-1 flex-col overflow-hidden">
-        {/* Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] bg-white px-6 py-3">
+        {/* Step 1 Clear Guide Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] bg-[#FAFAFA] px-6 py-3">
+          <div>
+            <div className="text-xs font-semibold text-[#111113]">
+              Step 1 · Choose &amp; Mark Photos
+            </div>
+            <p className="text-[11px] text-[#52525B]">
+              All photos are included by default. Hover any photo to mark <span className="font-medium text-[#111113]">Spread</span> (2 pages), <span className="font-medium text-[#111113]">Star</span> (1 solo page), or remove it from the book.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToNextStep}
+            className="flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+          >
+            <span>Next: Step 2 (Layout &amp; Ideas)</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Minimal Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] bg-white px-6 py-2.5">
           <div className="flex items-center gap-1 rounded-md bg-[#F4F4F5] p-1">
             {(
               [
@@ -325,8 +349,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter filename, folder, mood..."
-              className="w-48 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-xs text-[#111113] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+              placeholder="Search filename or folder..."
+              className="w-44 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-xs text-[#111113] focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
 
             <select
@@ -334,26 +358,27 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               onChange={(e) => setSortMode(e.target.value as SortMode)}
               className="rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs text-[#111113] focus:border-[#2563EB] focus:outline-none"
             >
-              <option value="folder-chrono">Folder + Chronological</option>
-              <option value="chrono">Chronological</option>
-              <option value="luminance">Brightness / Tone</option>
-              <option value="aspect">Aspect Ratio</option>
+              <option value="folder-chrono">Folder + Date</option>
+              <option value="chrono">Date Taken</option>
+              <option value="luminance">Brightness</option>
+              <option value="aspect">Shape</option>
             </select>
 
-            {project && filteredPhotos.length > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  onSelectAllInViewForBook(
-                    filteredPhotos.filter((p) => p.status === 'online').map((p) => p.id),
-                    true
-                  )
-                }
-                className="rounded-md border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
-              >
-                Add Visible to Book
-              </button>
-            )}
+            {project &&
+              filteredPhotos.some((p) => p.status === 'online' && !selectedBookSet.has(p.id)) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectAllInViewForBook(
+                      filteredPhotos.filter((p) => p.status === 'online').map((p) => p.id),
+                      true
+                    )
+                  }
+                  className="rounded-md border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
+                >
+                  Include All Shown
+                </button>
+              )}
           </div>
         </div>
 
@@ -392,12 +417,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             : 'Missing on Disk'}
                         </div>
                       )}
-                      {/* Top Action Overlays — visible when active or on hover */}
+                      {/* Top Action Overlays — Spread, Star (Fav), Add/Include */}
                       <div
                         className={`absolute right-2 top-2 flex items-center gap-1 transition-opacity ${
-                          photo.favourite || photo.priority === 'hero' || inBook
+                          photo.priority !== 'standard' || !inBook
                             ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100'
+                            : 'opacity-80 sm:opacity-65 group-hover:opacity-100'
                         }`}
                         onClick={(e) => e.stopPropagation()}
                       >
@@ -405,39 +430,39 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           type="button"
                           title={
                             photo.priority === 'hero'
-                              ? 'Spreads active (spans 2-page spread — click to remove)'
-                              : 'Mark for 2-Page Spread'
+                              ? '2-Page Spread active (click to reset)'
+                              : 'Mark as 2-Page Spread'
                           }
                           onClick={() =>
                             onUpdatePhotoMeta(photo.id, {
                               priority: photo.priority === 'hero' ? 'standard' : 'hero',
                             })
                           }
-                          className={`flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          className={`flex items-center gap-1 rounded px-2 py-1.5 text-[11px] font-medium shadow-xs transition-colors whitespace-nowrap ${
                             photo.priority === 'hero'
                               ? 'bg-[#2563EB] text-white'
-                              : 'bg-white/90 text-[#52525B] hover:text-[#111113]'
+                              : 'bg-white/95 text-[#111113] hover:bg-[#2563EB] hover:text-white'
                           }`}
                         >
-                          <BookOpen className="h-3 w-3" />
+                          <BookOpen className="h-3.5 w-3.5" />
                           <span>Spread</span>
                         </button>
                         <button
                           type="button"
                           title={
                             photo.priority === 'favourite'
-                              ? 'Favourite active (solo page — click to remove)'
-                              : 'Mark as Favourite (solo page)'
+                              ? 'Favourite active (solo page — click to reset)'
+                              : 'Favourite (give solo page)'
                           }
                           onClick={() =>
                             onUpdatePhotoMeta(photo.id, {
                               priority: photo.priority === 'favourite' ? 'standard' : 'favourite',
                             })
                           }
-                          className={`rounded p-1.5 transition-colors ${
+                          className={`rounded p-1.5 shadow-xs transition-colors ${
                             photo.priority === 'favourite'
                               ? 'bg-[#111113] text-amber-300'
-                              : 'bg-white/90 text-[#52525B] hover:text-[#111113]'
+                              : 'bg-white/95 text-[#111113] hover:bg-[#111113] hover:text-amber-300'
                           }`}
                         >
                           <Star
@@ -448,18 +473,18 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         {project && photo.status === 'online' && (
                           <button
                             type="button"
-                            title={inBook ? 'Included in active book' : 'Include in active book'}
+                            title={inBook ? 'Included in active book (click to remove)' : 'Add to active book'}
                             onClick={() => onTogglePhotoInBook(photo.id)}
-                            className={`rounded p-1.5 transition-colors ${
+                            className={`rounded p-1.5 shadow-xs transition-colors ${
                               inBook
                                 ? 'bg-[#111113] text-white'
-                                : 'bg-white/90 text-[#52525B] hover:text-[#111113]'
+                                : 'bg-white/95 text-[#52525B] hover:bg-[#111113] hover:text-white'
                             }`}
                           >
                             {inBook ? (
                               <CheckSquare className="h-3.5 w-3.5" />
                             ) : (
-                              <Square className="h-3.5 w-3.5" />
+                              <Plus className="h-3.5 w-3.5" />
                             )}
                           </button>
                         )}
@@ -595,66 +620,57 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             )}
           </div>
 
-          {/* Technical & EXIF Telemetry */}
-          <div className="mt-4 space-y-2 border-t border-[#E4E4E7] pt-4 text-xs">
-            <div className="font-semibold text-[#111113]">Technical &amp; EXIF</div>
-            <div className="grid grid-cols-2 gap-y-1.5 text-[#52525B]">
-              <span>Dimensions</span>
-              <span className="text-right font-mono text-[#111113] tabular-nums">
-                {inspectedPhoto.width}×{inspectedPhoto.height}
+          {/* Technical & EXIF Telemetry (Collapsed by default for clean UI) */}
+          <div className="mt-4 border-t border-[#E4E4E7] pt-4 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowExif((v) => !v)}
+              className="flex w-full items-center justify-between font-semibold text-[#111113]"
+            >
+              <span>Photo Details</span>
+              <span className="text-[11px] font-medium text-[#2563EB]">
+                {showExif ? 'Hide' : 'Show'}
               </span>
-              <span>Orientation</span>
-              <span className="text-right capitalize text-[#111113]">
-                {inspectedPhoto.orientation} ({inspectedPhoto.aspectRatio})
-              </span>
-              <span>Tone / Temp</span>
-              <span className="text-right capitalize text-[#111113] tabular-nums">
-                {inspectedPhoto.colorTemperature} · {inspectedPhoto.avgLuminance}% lum
-              </span>
-              <span>Date</span>
-              <span className="text-right font-mono text-[#111113] tabular-nums">
-                {inspectedPhoto.sortTimestamp.slice(0, 10)}
-              </span>
-              {inspectedPhoto.exif.cameraModel && (
-                <>
-                  <span>Camera</span>
-                  <span className="truncate text-right text-[#111113]">
-                    {inspectedPhoto.exif.cameraModel}
-                  </span>
-                </>
-              )}
-              {(inspectedPhoto.exif.focalLength || inspectedPhoto.exif.aperture) && (
-                <>
-                  <span>Exposure</span>
+            </button>
+            {showExif && (
+              <div className="mt-2.5 space-y-2">
+                <div className="grid grid-cols-2 gap-y-1.5 text-[#52525B]">
+                  <span>Dimensions</span>
                   <span className="text-right font-mono text-[#111113] tabular-nums">
-                    {[
-                      inspectedPhoto.exif.focalLength ? `${inspectedPhoto.exif.focalLength}mm` : null,
-                      inspectedPhoto.exif.aperture ? `f/${inspectedPhoto.exif.aperture}` : null,
-                      inspectedPhoto.exif.iso ? `ISO ${inspectedPhoto.exif.iso}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {inspectedPhoto.width}×{inspectedPhoto.height}
                   </span>
-                </>
-              )}
-            </div>
+                  <span>Date</span>
+                  <span className="text-right font-mono text-[#111113] tabular-nums">
+                    {inspectedPhoto.sortTimestamp.slice(0, 10)}
+                  </span>
+                  {inspectedPhoto.exif.cameraModel && (
+                    <>
+                      <span>Camera</span>
+                      <span className="truncate text-right text-[#111113]">
+                        {inspectedPhoto.exif.cameraModel}
+                      </span>
+                    </>
+                  )}
+                </div>
 
-            <div className="flex items-center gap-1.5 pt-1">
-              {inspectedPhoto.dominantColors.map((hex) => (
-                <div
-                  key={hex}
-                  title={hex}
-                  className="h-5 flex-1 rounded-xs border border-black/10"
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
-            </div>
+                <div className="flex items-center gap-1.5 pt-1">
+                  {inspectedPhoto.dominantColors.map((hex) => (
+                    <div
+                      key={hex}
+                      title={hex}
+                      className="h-4 flex-1 rounded-xs border border-black/10"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Reusable Library Note */}
           <div className="mt-4 border-t border-[#E4E4E7] pt-4">
             <label className="block text-xs font-semibold text-[#111113]">
-              Library Notes
+              Notes
             </label>
             <textarea
               rows={2}
@@ -662,7 +678,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               onChange={(e) =>
                 onUpdatePhotoMeta(inspectedPhoto.id, { userNotes: e.target.value })
               }
-              placeholder="Reusable caption or sequencing note..."
+              placeholder="Optional caption or note..."
               className="mt-1.5 w-full rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1.5 text-xs text-[#111113] focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
           </div>

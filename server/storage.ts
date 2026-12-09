@@ -150,6 +150,23 @@ export function saveLibrary(db: LibraryDatabase): void {
   writeJsonAtomic(LIBRARY_FILE, db);
 }
 
+function normalizeLoadedProject(project: BookProject): BookProject {
+  if (
+    project.designGuidance?.editorialStyle === 'editorial' &&
+    project.designGuidance?.preferSinglePhotoPages === true
+  ) {
+    return {
+      ...project,
+      designGuidance: {
+        ...project.designGuidance,
+        editorialStyle: 'chronological',
+        preferSinglePhotoPages: false,
+      },
+    };
+  }
+  return project;
+}
+
 export function listProjects(): BookProject[] {
   ensureDirectories();
   const entries = fs.readdirSync(PROJECTS_DIR).filter((f) => f.endsWith('.json'));
@@ -157,7 +174,7 @@ export function listProjects(): BookProject[] {
   for (const file of entries) {
     try {
       const raw = fs.readFileSync(path.join(PROJECTS_DIR, file), 'utf8');
-      projects.push(JSON.parse(raw) as BookProject);
+      projects.push(normalizeLoadedProject(JSON.parse(raw) as BookProject));
     } catch {
       // skip corrupt file
     }
@@ -171,7 +188,7 @@ export function loadProject(projectId: string): BookProject | null {
   const target = path.join(PROJECTS_DIR, `${projectId}.json`);
   if (!fs.existsSync(target)) return null;
   try {
-    return JSON.parse(fs.readFileSync(target, 'utf8')) as BookProject;
+    return normalizeLoadedProject(JSON.parse(fs.readFileSync(target, 'utf8')) as BookProject);
   } catch {
     return null;
   }

@@ -403,7 +403,7 @@ export function generateChronologicalFolderBook(
         !preferSinglePhotoPages &&
         maxPhotosPerPage >= 2 &&
         remaining >= 3 &&
-        localStep % 2 === 1;
+        localStep % 3 !== 0;
 
       const desiredMulti =
         maxPhotosPerPage >= 4

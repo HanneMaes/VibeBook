@@ -467,14 +467,14 @@ export default function App() {
           </button>
         </div>
 
-        {/* Zone 2: 4 Clean Workflow Navigation Links */}
+        {/* Zone 2: 4 Numbered Workflow Steps */}
         <nav className="flex items-center gap-7 text-sm font-medium">
           {(
             [
-              ['archive', 'Archive'],
-              ['sequence', 'Sequence'],
-              ['studio', 'Studio'],
-              ['print', 'Print'],
+              ['archive', '1. Photos'],
+              ['sequence', '2. Layout & Ideas'],
+              ['studio', '3. Edit Pages'],
+              ['print', '4. Print PDF'],
             ] as Array<[WorkspaceTab, string]>
           ).map(([tab, label]) => (
             <button
@@ -614,6 +614,7 @@ export default function App() {
                 activeProject?.photoOverrides[photo.id]?.crop || FALLBACK_CROP;
               setCropContext({ photo, initialCrop: existingCrop });
             }}
+            onGoToNextStep={() => switchTab('sequence')}
           />
         )}
 
@@ -638,6 +639,7 @@ export default function App() {
             activeSpreadIndex={activeSpreadIndex}
             onChangeSpreadIndex={setActiveSpreadIndex}
             onUpdateProject={persistProjectUpdate}
+            onUpdatePhotoMeta={handleUpdatePhotoMeta}
             onOpenCropForItem={(spreadId: string, item: SpreadPhotoItem) => {
               const photo = library.photos[item.photoId];
               if (!photo) return;
@@ -649,6 +651,7 @@ export default function App() {
               });
             }}
             onRegenerateSpread={handleRegenerateSpread}
+            onGoToPrint={() => switchTab('print')}
           />
         )}
 

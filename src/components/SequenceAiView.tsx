@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   LayoutGrid,
   Loader2,
   Plus,
@@ -169,12 +172,17 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
   onGoToStudio,
 }) => {
   const [customNote, setCustomNote] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingApply, setPendingApply] = useState<BookSpread[] | null>(null);
+  const [pendingApply, setPendingApply] = useState<{
+    spreads: BookSpread[];
+    baseProject: BookProject;
+  } | null>(null);
   const [selectedSugIds, setSelectedSugIds] = useState<string[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<'all' | HighlightCategory>('all');
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [lastBuiltCount, setLastBuiltCount] = useState<number | null>(null);
 
   const selectedOnlineCount = project.selectedPhotoIds.filter(
     (id) => photosMap[id]?.status === 'online'
@@ -214,61 +222,12 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     };
   };
 
-  const handleGenerate = async () => {
-    setGenerating(true);
-    setError(null);
-    try {
-      const res = await onGenerateProposal('chronological', customNote.trim() || undefined);
-      setSelectedSugIds([]);
-      // If current project has no real spreads yet (default empty placeholder), apply automatically
-      const hasPlacedItems = project.spreads.some((sp) => sp.items.length > 0);
-      if (!hasPlacedItems && res.proposal.spreads.length > 0) {
-        onUpdateProject({
-          ...res.project,
-          spreads: res.proposal.spreads.map((sp, i) => ({ ...sp, index: i })),
-        });
-      }
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  const toggleSuggestion = (id: string) => {
-    setSelectedSugIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
-
-  const buildComposedSpreads = (includeSelectedSuggestions: boolean): BookSpread[] => {
-    const base = (baseProposal?.spreads || project.spreads).map((sp, i) =>
-      cloneSpreadFresh(sp, i)
-    );
-    if (!includeSelectedSuggestions || selectedSugIds.length === 0) {
-      return base;
-    }
-
-    const picked = suggestions.filter((s) => selectedSugIds.includes(s.id));
-    const result = [...base];
-
-    for (const sug of picked) {
-      const fresh = cloneSpreadFresh(sug.spread, result.length);
-      // Place suggestion right inside its matching folder chapter if possible
-      const folderIdx = sug.anchorFolder
-        ? result.findIndex((sp) => sp.chapter === sug.anchorFolder)
-        : -1;
-      if (folderIdx >= 0) {
-        result.splice(folderIdx + 1, 0, fresh);
-      } else {
-        result.push(fresh);
-      }
-    }
-
-    return result.map((sp, i) => ({ ...sp, index: i }));
-  };
-
-  const applySpreadsToBook = (nextSpreads: BookSpread[], preserveManual: boolean) => {
+  const applySpreadsToBook = (
+    nextSpreads: BookSpread[],
+    preserveManual: boolean,
+    targetBaseProject: BookProject = project,
+    navigateAfter = true
+  ) => {
     let finalSpreads = nextSpreads.map((sp, i) => ({ ...sp, index: i }));
     if (preserveManual && manualSpreads.length > 0) {
       const preserved = manualSpreads.map((m) => ({ ...m }));
@@ -283,76 +242,130 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     }
 
     onUpdateProject({
-      ...project,
+      ...targetBaseProject,
       spreads: finalSpreads,
     });
     setPendingApply(null);
-    onGoToStudio();
+    setLastBuiltCount(finalSpreads.length);
+    if (navigateAfter) {
+      onGoToStudio();
+    }
   };
 
-  const handleRequestApply = (includeSelectedSuggestions: boolean) => {
-    const nextSpreads = buildComposedSpreads(includeSelectedSuggestions);
-    if (manualSpreads.length > 0) {
-      setPendingApply(nextSpreads);
-    } else {
-      applySpreadsToBook(nextSpreads, false);
+  const handleBuildBook = async () => {
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await onGenerateProposal('chronological', customNote.trim() || undefined);
+      setSelectedSugIds([]);
+      const generatedSpreads = res.proposal.spreads.map((sp, i) => ({ ...sp, index: i }));
+
+      if (manualSpreads.length > 0) {
+        setPendingApply({ spreads: generatedSpreads, baseProject: res.project });
+      } else {
+        onUpdateProject({
+          ...res.project,
+          spreads: generatedSpreads,
+        });
+        setLastBuiltCount(generatedSpreads.length);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setGenerating(false);
     }
+  };
+
+  const toggleSuggestion = (id: string) => {
+    setSelectedSugIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
   };
 
   const addSuggestionToBook = (sug: LayoutSuggestion) => {
     const fresh = cloneSpreadFresh(sug.spread, project.spreads.length);
-    const nextSpreads = [...project.spreads, fresh].map((s, i) => ({ ...s, index: i }));
+    const result = [...project.spreads];
+    const folderIdx = sug.anchorFolder
+      ? result.findIndex((sp) => sp.chapter === sug.anchorFolder)
+      : -1;
+    if (folderIdx >= 0) {
+      result.splice(folderIdx + 1, 0, fresh);
+    } else {
+      result.push(fresh);
+    }
+    const nextSpreads = result.map((s, i) => ({ ...s, index: i }));
     onUpdateProject({ ...project, spreads: nextSpreads });
     setJustAddedId(sug.id);
     window.setTimeout(() => {
       setJustAddedId((curr) => (curr === sug.id ? null : curr));
-    }, 1500);
+    }, 2000);
   };
 
   const appendSelectedSuggestionsToCurrentBook = () => {
     const picked = suggestions.filter((s) => selectedSugIds.includes(s.id));
     if (picked.length === 0) return;
-    const appended = picked.map((s, i) =>
-      cloneSpreadFresh(s.spread, project.spreads.length + i)
-    );
-    const nextSpreads = [...project.spreads, ...appended].map((s, i) => ({
-      ...s,
-      index: i,
-    }));
+    const result = [...project.spreads];
+    for (const sug of picked) {
+      const fresh = cloneSpreadFresh(sug.spread, result.length);
+      const folderIdx = sug.anchorFolder
+        ? result.findIndex((sp) => sp.chapter === sug.anchorFolder)
+        : -1;
+      if (folderIdx >= 0) {
+        result.splice(folderIdx + 1, 0, fresh);
+      } else {
+        result.push(fresh);
+      }
+    }
+    const nextSpreads = result.map((s, i) => ({ ...s, index: i }));
     onUpdateProject({ ...project, spreads: nextSpreads });
     setSelectedSugIds([]);
     onGoToStudio();
   };
 
+  const isMixedMode = !project.designGuidance.preferSinglePhotoPages;
+
   return (
-    <div className="h-full overflow-y-auto bg-[#F6F6F5] p-8">
-      <div className="mx-auto max-w-6xl space-y-8">
-        {/* Header Row */}
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E4E4E7] pb-6">
+    <div className="h-full overflow-y-auto bg-[#F6F6F5] p-6 sm:p-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        {/* Step 2 Header */}
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E4E4E7] pb-5">
           <div>
-            <h1 className="font-serif text-3xl font-semibold text-[#111113]">
-              Book Sequencing &amp; Best Layout Suggestions
+            <div className="text-xs font-semibold text-[#2563EB]">
+              Step 2 · Book Style &amp; Layout Ideas
+            </div>
+            <h1 className="mt-1 font-serif text-3xl font-semibold text-[#111113]">
+              Arrange Your Book &amp; Review Ideas
             </h1>
             <p className="mt-1 text-sm text-[#52525B]">
-              Arrange your book chronologically while keeping folders separate, then choose only the strongest creative spread suggestions to include.
+              Pick your page style, build your chronological book, and optionally add any Best Suggestions below.
             </p>
           </div>
-          <div className="text-right text-xs text-[#52525B] tabular-nums">
-            <span className="font-medium text-[#111113]">{effectiveCount} photographs</span> ready
-            <span aria-hidden="true"> · </span>
-            <span>{project.spreads.length} spreads in book</span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-[#52525B] tabular-nums">
+              <strong className="text-[#111113]">{effectiveCount}</strong> photos ·{' '}
+              <strong className="text-[#111113]">{project.spreads.length}</strong> spreads in book
+            </span>
+            <button
+              type="button"
+              onClick={onGoToStudio}
+              className="flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-white px-3.5 py-2 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
+            >
+              <span>Next: Step 3 (Edit Pages)</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
-        {/* Two-column Configuration: Format & Design Guidance */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Book Format */}
-          <div className="rounded-lg border border-[#E4E4E7] bg-white p-6 lg:col-span-5">
-            <h2 className="font-serif text-xl font-semibold text-[#111113]">
-              Book Format &amp; Trim Dimensions
-            </h2>
-            <div className="mt-4 space-y-3">
-              <label className="block text-xs font-medium text-[#52525B]">Preset Format</label>
+        {/* Step 2A: Simple Book Size & Page Style */}
+        <section className="rounded-lg border border-[#E4E4E7] bg-white p-6">
+          <div className="text-xs font-semibold text-[#52525B]">Step 2A</div>
+          <h2 className="mt-0.5 font-serif text-xl font-semibold text-[#111113]">
+            Book Size &amp; Page Style
+          </h2>
+
+          <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-[#111113]">Book Format</label>
               <select
                 value={project.format.presetName}
                 onChange={(e) => {
@@ -361,242 +374,293 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                     onUpdateProject({ ...project, format: { ...found } });
                   }
                 }}
-                className="w-full rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-sm text-[#111113] focus:border-[#2563EB] focus:outline-none"
+                className="mt-1.5 w-full rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-sm text-[#111113] focus:border-[#2563EB] focus:outline-none"
               >
                 {FORMAT_PRESETS.map((p) => (
                   <option key={p.presetName} value={p.presetName}>
                     {p.presetName}
                   </option>
                 ))}
-                <option value="Custom">Custom Dimensions</option>
+                <option value="Custom">
+                  Custom ({project.format.widthMm} × {project.format.heightMm} mm)
+                </option>
               </select>
+            </div>
 
-              <div className="grid grid-cols-2 gap-3 pt-2">
-                <div>
-                  <label className="block text-xs text-[#52525B]">Width (mm)</label>
-                  <input
-                    type="number"
-                    min={80}
-                    max={600}
-                    value={project.format.widthMm}
-                    onChange={(e) => {
-                      const w = Number(e.target.value) || 210;
-                      const h = project.format.heightMm;
-                      onUpdateProject({
-                        ...project,
-                        format: {
-                          ...project.format,
-                          presetName: 'Custom',
-                          widthMm: w,
-                          orientation: w > h ? 'landscape' : w < h ? 'portrait' : 'square',
-                        },
-                      });
-                    }}
-                    className="mt-1 w-full rounded-md border border-[#E4E4E7] px-3 py-1.5 font-mono text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#52525B]">Height (mm)</label>
-                  <input
-                    type="number"
-                    min={80}
-                    max={600}
-                    value={project.format.heightMm}
-                    onChange={(e) => {
-                      const h = Number(e.target.value) || 270;
-                      const w = project.format.widthMm;
-                      onUpdateProject({
-                        ...project,
-                        format: {
-                          ...project.format,
-                          presetName: 'Custom',
-                          heightMm: h,
-                          orientation: w > h ? 'landscape' : w < h ? 'portrait' : 'square',
-                        },
-                      });
-                    }}
-                    className="mt-1 w-full rounded-md border border-[#E4E4E7] px-3 py-1.5 font-mono text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#52525B]">Bleed (mm)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={15}
-                    step={0.5}
-                    value={project.format.bleedMm}
-                    onChange={(e) =>
-                      onUpdateProject({
-                        ...project,
-                        format: { ...project.format, bleedMm: Number(e.target.value) },
-                      })
-                    }
-                    className="mt-1 w-full rounded-md border border-[#E4E4E7] px-3 py-1.5 font-mono text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#52525B]">Safe Margin (mm)</label>
-                  <input
-                    type="number"
-                    min={3}
-                    max={40}
-                    value={project.format.safeMarginMm}
-                    onChange={(e) =>
-                      onUpdateProject({
-                        ...project,
-                        format: { ...project.format, safeMarginMm: Number(e.target.value) },
-                      })
-                    }
-                    className="mt-1 w-full rounded-md border border-[#E4E4E7] px-3 py-1.5 font-mono text-sm tabular-nums"
-                  />
-                </div>
+            <div>
+              <div className="text-xs font-medium text-[#111113]">Photos per Page</div>
+              <div className="mt-1.5 grid grid-cols-2 gap-2 rounded-md bg-[#F4F4F5] p-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateProject({
+                      ...project,
+                      designGuidance: {
+                        ...project.designGuidance,
+                        editorialStyle: 'chronological',
+                        preferSinglePhotoPages: false,
+                        allowDoublePageSpreads: true,
+                        maxPhotosPerPage: Math.max(4, project.designGuidance.maxPhotosPerPage),
+                      },
+                    })
+                  }
+                  className={`rounded px-3 py-2 text-xs font-medium transition-colors ${
+                    isMixedMode
+                      ? 'bg-white text-[#111113] shadow-xs'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  Mixed Spreads (1–5 photos)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateProject({
+                      ...project,
+                      designGuidance: {
+                        ...project.designGuidance,
+                        preferSinglePhotoPages: true,
+                      },
+                    })
+                  }
+                  className={`rounded px-3 py-2 text-xs font-medium transition-colors ${
+                    !isMixedMode
+                      ? 'bg-white text-[#111113] shadow-xs'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  1 Photo per Page
+                </button>
               </div>
+              <p className="mt-1.5 text-[11px] text-[#71717A]">
+                {isMixedMode
+                  ? 'Combines multi-photo spreads, paired facing pages, starred solo pages, and full 2-page spreads.'
+                  : 'Places one featured photograph on each page (plus any 2-page Spread-marked photos).'}
+              </p>
             </div>
           </div>
 
-          {/* Design Rules */}
-          <div className="rounded-lg border border-[#E4E4E7] bg-white p-6 lg:col-span-7">
-            <h2 className="font-serif text-xl font-semibold text-[#111113]">
-              Chronological Book Rules
-            </h2>
-            <p className="mt-0.5 text-xs text-[#52525B]">
-              Photos stay separated by folder and ordered chronologically. Favourites receive their own solo page (paired without blank pages); Spreads-marked photos fill full 2-page spreads.
-            </p>
-            <textarea
-              rows={2}
-              value={project.designGuidance.prompt}
-              onChange={(e) =>
-                onUpdateProject({
-                  ...project,
-                  designGuidance: { ...project.designGuidance, prompt: e.target.value },
-                })
-              }
-              className="mt-3 w-full rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 text-sm leading-relaxed text-[#111113] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-            />
+          {/* Optional Advanced Settings (Collapsed by Default) */}
+          <div className="mt-4 border-t border-[#F4F4F5] pt-3">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="flex items-center gap-1.5 text-xs font-medium text-[#52525B] hover:text-[#111113]"
+            >
+              {showAdvanced ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+              <span>Advanced dimensions &amp; layout options</span>
+            </button>
 
-            <div className="mt-4">
-              <label className="block text-xs text-[#52525B]">
-                Max Photos per Page ({project.designGuidance.maxPhotosPerPage})
-              </label>
-              <input
-                type="range"
-                min={1}
-                max={6}
-                value={project.designGuidance.maxPhotosPerPage}
-                onChange={(e) =>
-                  onUpdateProject({
-                    ...project,
-                    designGuidance: {
-                      ...project.designGuidance,
-                      maxPhotosPerPage: Number(e.target.value),
-                    },
-                  })
-                }
-                className="mt-1.5 w-64 accent-[#2563EB]"
-              />
-            </div>
+            {showAdvanced && (
+              <div className="mt-4 space-y-4 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="block text-xs text-[#52525B]">Width (mm)</label>
+                    <input
+                      type="number"
+                      min={80}
+                      max={600}
+                      value={project.format.widthMm}
+                      onChange={(e) => {
+                        const w = Number(e.target.value) || 210;
+                        const h = project.format.heightMm;
+                        onUpdateProject({
+                          ...project,
+                          format: {
+                            ...project.format,
+                            presetName: 'Custom',
+                            widthMm: w,
+                            orientation: w > h ? 'landscape' : w < h ? 'portrait' : 'square',
+                          },
+                        });
+                      }}
+                      className="mt-1 w-full rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#52525B]">Height (mm)</label>
+                    <input
+                      type="number"
+                      min={80}
+                      max={600}
+                      value={project.format.heightMm}
+                      onChange={(e) => {
+                        const h = Number(e.target.value) || 270;
+                        const w = project.format.widthMm;
+                        onUpdateProject({
+                          ...project,
+                          format: {
+                            ...project.format,
+                            presetName: 'Custom',
+                            heightMm: h,
+                            orientation: w > h ? 'landscape' : w < h ? 'portrait' : 'square',
+                          },
+                        });
+                      }}
+                      className="mt-1 w-full rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#52525B]">Bleed (mm)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={15}
+                      step={0.5}
+                      value={project.format.bleedMm}
+                      onChange={(e) =>
+                        onUpdateProject({
+                          ...project,
+                          format: { ...project.format, bleedMm: Number(e.target.value) },
+                        })
+                      }
+                      className="mt-1 w-full rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#52525B]">Safe Margin (mm)</label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={40}
+                      value={project.format.safeMarginMm}
+                      onChange={(e) =>
+                        onUpdateProject({
+                          ...project,
+                          format: { ...project.format, safeMarginMm: Number(e.target.value) },
+                        })
+                      }
+                      className="mt-1 w-full rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                </div>
 
-            <div className="mt-4 flex flex-wrap gap-4 border-t border-[#E4E4E7] pt-4 text-xs">
-              {(
-                [
-                  ['preferSinglePhotoPages', 'Only 1 photo per page (no multi-photo spreads)'],
-                  ['allowDoublePageSpreads', 'Allow double-page spreads'],
-                  ['allowFullBleed', 'Allow full-bleed edges'],
-                  ['allowAsymmetry', 'Use asymmetrical compositions'],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="flex cursor-pointer items-center gap-2 text-[#111113]">
+                <div>
+                  <label className="block text-xs text-[#52525B]">
+                    Max Photos per Spread ({project.designGuidance.maxPhotosPerPage})
+                  </label>
                   <input
-                    type="checkbox"
-                    checked={project.designGuidance[key]}
+                    type="range"
+                    min={1}
+                    max={6}
+                    value={project.designGuidance.maxPhotosPerPage}
                     onChange={(e) =>
                       onUpdateProject({
                         ...project,
                         designGuidance: {
                           ...project.designGuidance,
-                          [key]: e.target.checked,
+                          maxPhotosPerPage: Number(e.target.value),
                         },
                       })
                     }
-                    className="h-4 w-4 rounded border-[#D4D4D8] accent-[#2563EB]"
+                    className="mt-1 w-64 accent-[#2563EB]"
                   />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        </div>
+                </div>
 
-        {/* Single Chronological + Curated Suggestions Action */}
-        <div className="rounded-lg border border-[#E4E4E7] bg-white p-6">
+                <div className="flex flex-wrap gap-4 text-xs">
+                  {(
+                    [
+                      ['allowDoublePageSpreads', 'Allow 2-page spreads'],
+                      ['allowFullBleed', 'Allow full-bleed edges'],
+                      ['allowAsymmetry', 'Allow asymmetrical layouts'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex cursor-pointer items-center gap-2 text-[#111113]">
+                      <input
+                        type="checkbox"
+                        checked={project.designGuidance[key]}
+                        onChange={(e) =>
+                          onUpdateProject({
+                            ...project,
+                            designGuidance: {
+                              ...project.designGuidance,
+                              [key]: e.target.checked,
+                            },
+                          })
+                        }
+                        className="h-4 w-4 rounded border-[#D4D4D8] accent-[#2563EB]"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#52525B]">Optional Note</label>
+                  <input
+                    type="text"
+                    value={customNote}
+                    onChange={(e) => setCustomNote(e.target.value)}
+                    placeholder="Optional note for this book layout..."
+                    className="mt-1 w-full rounded-md border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs text-[#111113] focus:border-[#2563EB] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Step 2B: Build Chronological Book + Find Best Suggestions */}
+        <section className="rounded-lg border border-[#E4E4E7] bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="font-serif text-2xl font-semibold text-[#111113]">
-                Chronological Layout &amp; Best Suggestions
+              <div className="text-xs font-semibold text-[#52525B]">Step 2B</div>
+              <h2 className="mt-0.5 font-serif text-xl font-semibold text-[#111113]">
+                Build Chronological Book
               </h2>
-              <p className="mt-0.5 text-xs text-[#52525B]">
-                Step 1 prepares a chronological book (folders kept separate) and finds the best creative suggestions below. Step 2 sends that layout into Book Studio.
+              <p className="mt-1 text-xs text-[#52525B]">
+                Keeps folders separated in chronological order. Starred photos get solo pages; Spread-marked photos span 2 pages; all other photos use your chosen style above.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={generating || effectiveCount === 0}
-                onClick={handleGenerate}
+                onClick={handleBuildBook}
                 className="flex items-center gap-2 rounded-md bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {generating ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Scanning &amp; Sequencing...
+                    Building Book &amp; Ideas...
                   </>
                 ) : (
                   <>
                     <LayoutGrid className="h-4 w-4" />
-                    1. Generate Preview &amp; Suggestions
+                    Build Book &amp; Find Suggestions
                   </>
                 )}
               </button>
-              {baseProposal && (
+
+              {(baseProposal || project.spreads.some((sp) => sp.items.length > 0)) && (
                 <button
                   type="button"
-                  onClick={() => handleRequestApply(true)}
+                  onClick={onGoToStudio}
                   className="flex items-center gap-1.5 rounded-md bg-[#111113] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#27272A] whitespace-nowrap shrink-0"
                 >
-                  <Check className="h-4 w-4" />
-                  {selectedSugIds.length > 0
-                    ? `2. Apply to Studio (+${selectedSugIds.length} Selected)`
-                    : '2. Apply to Book Studio'}
+                  <span>Edit Pages in Step 3</span>
+                  <ArrowRight className="h-4 w-4" />
                 </button>
               )}
             </div>
           </div>
 
-          <div className="mt-4">
-            <input
-              type="text"
-              value={customNote}
-              onChange={(e) => setCustomNote(e.target.value)}
-              placeholder="Optional note for this book layout..."
-              className="w-full rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3.5 py-2 text-sm text-[#111113] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-            />
-          </div>
-
-          {baseProposal && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-2.5 text-xs text-[#52525B]">
+          {lastBuiltCount !== null && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
               <span>
-                <span className="font-semibold text-[#111113]">
-                  Draft Ready: {baseProposal.spreads.length} chronological spreads
-                </span>{' '}
-                — review the suggestions below, check the ones you want, then click <span className="font-medium text-[#111113]">Apply to Book Studio</span>.
+                Your book has been updated with <strong>{lastBuiltCount}</strong> chronological spreads. Add any extra spreads from <strong>Best Suggestions</strong> below, or continue to Step 3.
               </span>
               <button
                 type="button"
                 onClick={onGoToStudio}
-                className="font-medium text-[#2563EB] hover:underline"
+                className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
               >
-                Open Studio →
+                Open Step 3: Edit Pages →
               </button>
             </div>
           )}
@@ -607,18 +671,19 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               <span>{error}</span>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Curated Best Creative Suggestions */}
+        {/* Step 2C: Best Suggestions — Full Width of Parent */}
         {suggestions.length > 0 && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <h3 className="font-serif text-2xl font-semibold text-[#111113]">
-                  Best Suggestions to Include ({suggestions.length})
+                <div className="text-xs font-semibold text-[#52525B]">Step 2C (Optional)</div>
+                <h3 className="mt-0.5 font-serif text-2xl font-semibold text-[#111113]">
+                  Best Suggestions ({suggestions.length})
                 </h3>
                 <p className="text-xs text-[#52525B]">
-                  Only the strongest matches from your photos are shown. Check the ones you want and add them to your book.
+                  Special spread ideas found in your photos (full-bleed singles, full-bleed doubles, panoramas, pairings, and grids). Click Add on any suggestion you want in your book.
                 </p>
               </div>
 
@@ -630,19 +695,10 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                   <button
                     type="button"
                     onClick={appendSelectedSuggestionsToCurrentBook}
-                    className="rounded bg-[#111113] px-3 py-1 font-medium text-white hover:bg-[#27272A]"
+                    className="rounded bg-[#2563EB] px-3 py-1 font-medium text-white hover:bg-[#1D4ED8]"
                   >
                     Add Selected to Book
                   </button>
-                  {baseProposal && (
-                    <button
-                      type="button"
-                      onClick={() => handleRequestApply(true)}
-                      className="rounded bg-[#2563EB] px-3 py-1 font-medium text-white hover:bg-[#1D4ED8]"
-                    >
-                      Rebuild Chronological Book + Selected
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedSugIds([])}
@@ -665,7 +721,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                     : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
                 }`}
               >
-                All Best ({suggestions.length})
+                All ({suggestions.length})
               </button>
               {(Object.keys(CATEGORY_META) as HighlightCategory[]).map((cat) => {
                 const count = availableCategories.get(cat) || 0;
@@ -687,8 +743,8 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               })}
             </div>
 
-            {/* Curated Suggestion Cards — Spacious 2-Column Large Previews */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {/* Full-Width Suggestion Cards */}
+            <div className="space-y-6">
               {filteredSuggestions.map((sug) => {
                 const isSelected = selectedSugIds.includes(sug.id);
                 const wasAdded = justAddedId === sug.id;
@@ -702,144 +758,137 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                     : sug.category === 'full-bleed-single'
                     ? '1-Page Full Bleed'
                     : sug.category === 'panoramic-crop'
-                    ? 'Ultra-Wide Crop'
+                    ? 'Ultra-Wide Panorama Crop'
                     : isSpread
                     ? '2-Page Spread'
                     : '1-Page Plate';
                 return (
                   <div
                     key={sug.id}
-                    onClick={() => toggleSuggestion(sug.id)}
-                    className={`flex cursor-pointer flex-col justify-between rounded-lg border bg-white p-5 transition-colors ${
+                    className={`w-full rounded-lg border bg-white p-6 transition-colors ${
                       isSelected
                         ? 'border-[#2563EB] ring-1 ring-[#2563EB]'
-                        : 'border-[#E4E4E7] hover:border-[#A1A1AA]'
+                        : 'border-[#E4E4E7]'
                     }`}
                   >
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="rounded bg-[#F4F4F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#111113]">
-                            {CATEGORY_META[sug.category].label}
-                          </span>
-                          <span className="text-[11px] text-[#71717A]">{formatTag}</span>
-                        </div>
-                        <span className="font-mono text-xs font-medium text-[#2563EB] tabular-nums">
-                          {sug.score}% match
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-[#F4F4F5] px-2.5 py-1 text-xs font-semibold text-[#111113]">
+                          {CATEGORY_META[sug.category].label}
                         </span>
+                        <span className="text-xs text-[#71717A]">{formatTag}</span>
                       </div>
-
-                      {/* Large Unstretched Spread Preview */}
-                      <div className="mt-3.5 flex min-h-[250px] items-center justify-center rounded-md border border-[#E4E4E7] bg-[#EFEFED] p-5 sm:min-h-[280px]">
-                        <div
-                          className="relative overflow-hidden border border-black/15 shadow-md"
-                          style={{
-                            backgroundColor:
-                              sp.spreadOverrides?.backgroundColor ||
-                              project.globalDesign.backgroundColor,
-                            aspectRatio: isSpread
-                              ? `${(project.format.widthMm * 2) / project.format.heightMm}`
-                              : `${project.format.widthMm / project.format.heightMm}`,
-                            width: isSpread ? '100%' : 'auto',
-                            maxWidth: isSpread ? '480px' : '240px',
-                            height: isSpread ? 'auto' : '240px',
-                            maxHeight: '250px',
-                          }}
-                        >
-                          {isSpread && (
-                            <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px bg-black/20" />
-                          )}
-                          {sp.items.map((item) => {
-                            const photo = photosMap[item.photoId];
-                            const cropStyle = computeSuggestionCropStyle(
-                              photo,
-                              item.crop,
-                              item.wPct,
-                              item.hPct,
-                              spWMm,
-                              spHMm
-                            );
-                            return (
-                              <div
-                                key={item.id}
-                                className="absolute overflow-hidden"
-                                style={{
-                                  left: `${item.xPct}%`,
-                                  top: `${item.yPct}%`,
-                                  width: `${item.wPct}%`,
-                                  height: `${item.hPct}%`,
-                                  zIndex: item.zIndex,
-                                }}
-                              >
-                                <img
-                                  src={`/api/media/thumb/${item.photoId}`}
-                                  alt=""
-                                  style={cropStyle}
-                                  className={
-                                    cropStyle
-                                      ? undefined
-                                      : `h-full w-full ${
-                                          item.fullBleed ? 'object-cover' : 'object-contain'
-                                        }`
-                                  }
-                                />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <h4 className="mt-4 text-base font-semibold text-[#111113]">
-                        {sug.title}
-                      </h4>
-                      <p className="mt-1 text-xs leading-relaxed text-[#52525B]">
-                        {sug.reason}
-                      </p>
+                      <span className="font-mono text-xs font-medium text-[#2563EB] tabular-nums">
+                        {sug.score}% match
+                      </span>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-[#F4F4F5] pt-3.5">
-                      <label
-                        className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#111113]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleSuggestion(sug.id)}
-                          className="h-4 w-4 accent-[#2563EB]"
-                        />
-                        <span>Include in Chronological Book</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          addSuggestionToBook(sug);
+                    {/* Full-Width Large Spread Preview */}
+                    <div className="mt-4 flex w-full items-center justify-center rounded-md border border-[#E4E4E7] bg-[#EFEFED] p-5 sm:p-8">
+                      <div
+                        className="relative overflow-hidden border border-black/15 shadow-lg"
+                        style={{
+                          backgroundColor:
+                            sp.spreadOverrides?.backgroundColor ||
+                            project.globalDesign.backgroundColor,
+                          aspectRatio: isSpread
+                            ? `${(project.format.widthMm * 2) / project.format.heightMm}`
+                            : `${project.format.widthMm / project.format.heightMm}`,
+                          width: isSpread ? '100%' : 'auto',
+                          maxWidth: '100%',
+                          height: isSpread ? 'auto' : '380px',
+                          maxHeight: '520px',
                         }}
-                        className={`flex items-center gap-1 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                          wasAdded
-                            ? 'bg-emerald-600 text-white'
-                            : 'border border-[#E4E4E7] bg-[#FAFAFA] text-[#111113] hover:bg-[#111113] hover:text-white'
-                        }`}
                       >
-                        {wasAdded ? (
-                          <>
-                            <Check className="h-3.5 w-3.5" />
-                            Added
-                          </>
-                        ) : (
-                          <>
-                            <Plus className="h-3.5 w-3.5" />
-                            {isSpread ? 'Add Spread' : 'Add Page'}
-                          </>
+                        {isSpread && (
+                          <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px bg-black/20" />
                         )}
-                      </button>
+                        {sp.items.map((item) => {
+                          const photo = photosMap[item.photoId];
+                          const cropStyle = computeSuggestionCropStyle(
+                            photo,
+                            item.crop,
+                            item.wPct,
+                            item.hPct,
+                            spWMm,
+                            spHMm
+                          );
+                          return (
+                            <div
+                              key={item.id}
+                              className="absolute overflow-hidden"
+                              style={{
+                                left: `${item.xPct}%`,
+                                top: `${item.yPct}%`,
+                                width: `${item.wPct}%`,
+                                height: `${item.hPct}%`,
+                                zIndex: item.zIndex,
+                              }}
+                            >
+                              <img
+                                src={`/api/media/thumb/${item.photoId}`}
+                                alt=""
+                                style={cropStyle}
+                                className={
+                                  cropStyle
+                                    ? undefined
+                                    : `h-full w-full ${
+                                        item.fullBleed ? 'object-cover' : 'object-contain'
+                                      }`
+                                }
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <h4 className="text-base font-semibold text-[#111113]">{sug.title}</h4>
+                        <p className="mt-0.5 text-xs leading-relaxed text-[#52525B]">
+                          {sug.reason}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-[#52525B] hover:text-[#111113]">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSuggestion(sug.id)}
+                            className="h-4 w-4 accent-[#2563EB]"
+                          />
+                          <span>Select</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => addSuggestionToBook(sug)}
+                          className={`flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                            wasAdded
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#111113] text-white hover:bg-[#27272A]'
+                          }`}
+                        >
+                          {wasAdded ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              Added to Book
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="h-3.5 w-3.5" />
+                              {isSpread ? 'Add Spread to Book' : 'Add Page to Book'}
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </div>
+          </section>
         )}
       </div>
 
@@ -848,10 +897,10 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-lg border border-[#E4E4E7] bg-white p-6 shadow-xl">
             <h3 className="font-serif text-xl font-semibold text-[#111113]">
-              Preserve Your Manual Edits?
+              Keep Your Manual Edits?
             </h3>
             <p className="mt-2 text-sm text-[#52525B]">
-              You have {manualSpreads.length} manually adjusted or locked spread(s). Choose how to apply the new chronological layout:
+              You have {manualSpreads.length} manually edited or locked spread(s). How would you like to apply the new layout?
             </p>
             <div className="mt-6 flex flex-wrap justify-end gap-2">
               <button
@@ -863,17 +912,21 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => applySpreadsToBook(pendingApply, false)}
+                onClick={() =>
+                  applySpreadsToBook(pendingApply.spreads, false, pendingApply.baseProject, false)
+                }
                 className="rounded-md border border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-red-700 hover:bg-red-100"
               >
-                Overwrite All Spreads
+                Replace All Spreads
               </button>
               <button
                 type="button"
-                onClick={() => applySpreadsToBook(pendingApply, true)}
+                onClick={() =>
+                  applySpreadsToBook(pendingApply.spreads, true, pendingApply.baseProject, false)
+                }
                 className="rounded-md bg-[#111113] px-4 py-2 text-xs font-medium text-white hover:bg-[#27272A]"
               >
-                Preserve Manual Spreads
+                Keep Manual Spreads
               </button>
             </div>
           </div>
