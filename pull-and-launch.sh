@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# VibeBook launcher (NixOS & Linux/WSL): pulls the latest GitHub code, starts the server, and opens the URL.
+# VibeBook launcher (NixOS & Linux/WSL): pulls the latest GitHub code, clears stale instances, starts the server, and opens the URL.
 # Usage:
 #   ./pull-and-launch.sh                              # Pull latest, run dev server, & open browser
 #   ./pull-and-launch.sh --prod                       # Pull latest, build production bundle, & open browser
 #   ./pull-and-launch.sh <github-url> [target-dir]    # Clone/link GitHub repo, pull latest, run, & open browser
 #   REPO_URL=<github-url> ./pull-and-launch.sh        # Same as above via environment variable
 
+ORIG_ARGS=("$@")
 MODE="dev"
 OPEN_BROWSER="1"
 TARGET_DIR=""
@@ -40,6 +41,7 @@ done
 REPO_URL="${ARG_REPO_URL:-${REPO_URL:-}}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="${TARGET_DIR:-$SCRIPT_DIR}"
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename -- "${BASH_SOURCE[0]}")"
 
 # Enter a Nix shell automatically on NixOS if not already inside one
 if [ -z "${VIBEBOOK_IN_NIX_SHELL:-}" ]; then
@@ -82,6 +84,11 @@ fi
 
 cd "$APP_DIR"
 
+SCRIPT_SIG_BEFORE=""
+if [ -f "$SCRIPT_PATH" ] && command -v cksum >/dev/null 2>&1; then
+  SCRIPT_SIG_BEFORE="$(cksum "$SCRIPT_PATH" 2>/dev/null || true)"
+fi
+
 # Link an unzipped directory to GitHub on first run if a repo URL was provided
 if [ ! -d .git ] && [ -n "$REPO_URL" ]; then
   echo "Linking folder to $REPO_URL and fetching latest code..."
@@ -106,43 +113,178 @@ else
   echo "Not a git repository ($APP_DIR); pass your GitHub repo URL once to link it."
 fi
 
+# If git pull updated this launcher script, immediately re-exec the new version
+if [ -z "${VIBEBOOK_REEXECED:-}" ] && [ -n "$SCRIPT_SIG_BEFORE" ] && [ -f "$SCRIPT_PATH" ] && command -v cksum >/dev/null 2>&1; then
+  SCRIPT_SIG_AFTER="$(cksum "$SCRIPT_PATH" 2>/dev/null || true)"
+  if [ "$SCRIPT_SIG_BEFORE" != "$SCRIPT_SIG_AFTER" ]; then
+    echo "Launcher updated; restarting with latest launcher..."
+    export VIBEBOOK_REEXECED=1
+    exec bash "$SCRIPT_PATH" "${ORIG_ARGS[@]}"
+  fi
+fi
+
 echo "Installing dependencies..."
 npm install
 
 export HOST="${HOST:-127.0.0.1}"
 export PORT="${PORT:-3000}"
-APP_URL="http://${HOST}:${PORT}"
+
+is_port_in_use() {
+  local port="$1"
+  node -e "
+    const net = require('net');
+    let settled = false;
+    const done = (busy) => { if (!settled) { settled = true; process.exit(busy ? 0 : 1); } };
+    for (const host of ['127.0.0.1', '::1']) {
+      const s = net.createConnection({ host, port: ${port} });
+      s.setTimeout(300);
+      s.on('connect', () => { s.destroy(); done(true); });
+      s.on('timeout', () => { s.destroy(); });
+      s.on('error', () => { s.destroy(); });
+    }
+    setTimeout(() => done(false), 350);
+  " >/dev/null 2>&1
+}
 
 stop_existing_on_port() {
   local port="$1"
-  local pids=""
+
+  # 1. Pure Node.js Linux /proc listener & stale VibeBook server killer (works without lsof/pkill)
+  node -e "
+    const fs = require('fs');
+    const path = require('path');
+    const targetPort = ${port};
+    const hexPort = targetPort.toString(16).toUpperCase().padStart(4, '0');
+    const inodes = new Set();
+
+    for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      try {
+        const lines = fs.readFileSync(file, 'utf8').trim().split('\n').slice(1);
+        for (const line of lines) {
+          const cols = line.trim().split(/\s+/);
+          const localAddr = cols[1] || '';
+          const state = cols[3] || '';
+          const inode = cols[9] || '';
+          if (state === '0A' && localAddr.endsWith(':' + hexPort) && inode) {
+            inodes.add('socket:[' + inode + ']');
+          }
+        }
+      } catch {}
+    }
+
+    const pids = new Set();
+    try {
+      for (const entry of fs.readdirSync('/proc')) {
+        if (!/^\d+$/.test(entry)) continue;
+        const pid = Number(entry);
+        if (pid === process.pid) continue;
+
+        try {
+          const cmd = fs.readFileSync('/proc/' + entry + '/cmdline', 'utf8').replace(/\0/g, ' ');
+          if (cmd.includes('tsx') && cmd.includes('server.ts')) {
+            pids.add(pid);
+          }
+        } catch {}
+
+        if (inodes.size > 0) {
+          try {
+            const fdDir = '/proc/' + entry + '/fd';
+            for (const fd of fs.readdirSync(fdDir)) {
+              try {
+                const target = fs.readlinkSync(path.join(fdDir, fd));
+                if (inodes.has(target)) {
+                  pids.add(pid);
+                  break;
+                }
+              } catch {}
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGTERM'); } catch {}
+    }
+    if (pids.size > 0) {
+      console.log('Stopped previous VibeBook process(es) on port ' + targetPort + ': ' + Array.from(pids).join(', '));
+    }
+  " 2>/dev/null || true
+
+  # 2. Additional fallback helpers if present
   if command -v lsof >/dev/null 2>&1; then
-    pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
-  elif command -v fuser >/dev/null 2>&1; then
-    fuser -k "${port}/tcp" >/dev/null 2>&1 || true
-  fi
-  if [ -n "$pids" ]; then
-    echo "Stopping previous server on port ${port}..."
-    kill $pids >/dev/null 2>&1 || true
-    sleep 0.6
-    # Force-kill any stragglers still holding the port
-    if command -v lsof >/dev/null 2>&1; then
-      pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
-      if [ -n "$pids" ]; then
-        kill -9 $pids >/dev/null 2>&1 || true
-      fi
+    local lsof_pids
+    lsof_pids="$(lsof -t -i :"$port" 2>/dev/null || true)"
+    if [ -n "$lsof_pids" ]; then
+      kill $lsof_pids >/dev/null 2>&1 || true
     fi
+  fi
+  if command -v fuser >/dev/null 2>&1; then
+    fuser -k "${port}/tcp" >/dev/null 2>&1 || true
   fi
   pkill -f "tsx server.ts" >/dev/null 2>&1 || true
 
-  # Wait until port is free
-  for _ in $(seq 1 20); do
-    if ! node -e "const net=require('net');const s=net.createConnection({host:'${HOST}',port:${port}});s.on('connect',()=>{s.destroy();process.exit(0)});s.on('error',()=>process.exit(1))" >/dev/null 2>&1; then
+  # Wait up to 3s for graceful exit
+  for _ in $(seq 1 12); do
+    if ! is_port_in_use "$port"; then
       return 0
     fi
     sleep 0.25
   done
+
+  # Force-kill if anything still holds the port
+  node -e "
+    const fs = require('fs');
+    const path = require('path');
+    const hexPort = (${port}).toString(16).toUpperCase().padStart(4, '0');
+    const inodes = new Set();
+    for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      try {
+        for (const line of fs.readFileSync(file, 'utf8').trim().split('\n').slice(1)) {
+          const cols = line.trim().split(/\s+/);
+          if (cols[3] === '0A' && (cols[1] || '').endsWith(':' + hexPort) && cols[9]) {
+            inodes.add('socket:[' + cols[9] + ']');
+          }
+        }
+      } catch {}
+    }
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (pid === process.pid) continue;
+      try {
+        for (const fd of fs.readdirSync('/proc/' + entry + '/fd')) {
+          try {
+            if (inodes.has(fs.readlinkSync(path.join('/proc/' + entry + '/fd', fd)))) {
+              process.kill(pid, 'SIGKILL');
+              break;
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+  " 2>/dev/null || true
+
+  sleep 0.4
 }
+
+stop_existing_on_port "$PORT"
+
+# If port is STILL held (for instance by a root/system service), choose the next free port cleanly
+if is_port_in_use "$PORT"; then
+  ORIG_PORT="$PORT"
+  for candidate in $(seq $((PORT + 1)) $((PORT + 20))); do
+    if ! is_port_in_use "$candidate"; then
+      export PORT="$candidate"
+      break
+    fi
+  done
+  if [ "$PORT" != "$ORIG_PORT" ]; then
+    echo "Port ${ORIG_PORT} is busy with another process; using free port ${PORT} instead."
+  fi
+fi
+
+APP_URL="http://${HOST}:${PORT}"
 
 open_browser() {
   local url="$1"
@@ -150,7 +292,6 @@ open_browser() {
     return 0
   fi
 
-  # Wait briefly until OUR new local server responds
   for _ in $(seq 1 60); do
     if [ -n "$SERVER_PID" ] && ! kill -0 "$SERVER_PID" 2>/dev/null; then
       return 1
@@ -181,17 +322,9 @@ cleanup() {
     pkill -P "$SERVER_PID" >/dev/null 2>&1 || true
     kill "$SERVER_PID" 2>/dev/null || true
   fi
-  if command -v lsof >/dev/null 2>&1; then
-    local leftover
-    leftover="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
-    if [ -n "$leftover" ]; then
-      kill $leftover >/dev/null 2>&1 || true
-    fi
-  fi
+  stop_existing_on_port "$PORT" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT INT TERM
-
-stop_existing_on_port "$PORT"
 
 if [ "$MODE" = "prod" ]; then
   echo "Building VibeBook..."
