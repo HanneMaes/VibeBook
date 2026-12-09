@@ -46,9 +46,10 @@ function makeItem(
   fullBleed = false,
   zIndex = 1,
   fullBleedScope?: SpreadPhotoItem['fullBleedScope'],
-  cssClass?: string
+  cssClass?: string,
+  cropOverride?: CropState
 ): SpreadPhotoItem {
-  const overrideCrop = project.photoOverrides[photo.id]?.crop;
+  const overrideCrop = cropOverride ?? project.photoOverrides[photo.id]?.crop;
   return {
     id: `it_${crypto.randomUUID().slice(0, 8)}`,
     photoId: photo.id,
@@ -74,13 +75,14 @@ function fitRectInBox(
   boxHPct: number,
   spreadWMm: number,
   spreadHMm: number,
-  align: 'center' | 'left' | 'right' = 'center'
+  align: 'center' | 'left' | 'right' = 'center',
+  cropOverride?: CropState
 ): { x: number; y: number; w: number; h: number } {
   const boxPhysW = (boxWPct / 100) * spreadWMm;
   const boxPhysH = (boxHPct / 100) * spreadHMm;
   const boxRatio = boxPhysW / Math.max(1, boxPhysH);
-  const overrideCrop = project.photoOverrides[photo.id]?.crop;
-  const photoRatio = getEffectiveRatio(photo, overrideCrop);
+  const effectiveCrop = cropOverride ?? project.photoOverrides[photo.id]?.crop;
+  const photoRatio = getEffectiveRatio(photo, effectiveCrop);
 
   let w = boxWPct;
   let h = boxHPct;
@@ -401,10 +403,28 @@ export function generateChronologicalFolderBook(
         !preferSinglePhotoPages &&
         maxPhotosPerPage >= 2 &&
         remaining >= 3 &&
-        localStep % 3 === 2;
+        localStep % 2 === 1;
 
-      const takeCount = allowMulti ? Math.min(remaining, Math.min(4, maxPhotosPerPage + 1)) : 2;
-      const batch = list.slice(cursor, cursor + takeCount);
+      const desiredMulti =
+        maxPhotosPerPage >= 4
+          ? localStep % 4 === 3
+            ? 5
+            : 4
+          : Math.min(4, maxPhotosPerPage + 1);
+
+      let batchCount = 2;
+      if (allowMulti) {
+        // Never absorb a Favourite or Spreads photo into a multi-photo grid; let it keep its own solo/double showcase
+        let safeCount = 2;
+        for (let k = 2; k < Math.min(remaining, desiredMulti); k++) {
+          const cand = list[cursor + k];
+          if (cand.favourite || cand.priority === 'hero') break;
+          safeCount = k + 1;
+        }
+        batchCount = safeCount;
+      }
+
+      const batch = list.slice(cursor, cursor + batchCount);
       cursor += batch.length;
 
       const items: SpreadPhotoItem[] = [];
@@ -448,11 +468,19 @@ export function generateChronologicalFolderBook(
                 { x: 54, y: 10, w: 38, h: 37 },
                 { x: 60, y: 52, w: 32, h: 38 },
               ]
-            : [
+            : batch.length === 4
+            ? [
                 { x: 5, y: 10, w: 19, h: 38 },
                 { x: 26, y: 18, w: 19, h: 34 },
                 { x: 8, y: 54, w: 36, h: 36 },
                 { x: 55, y: 12, w: 39, h: 76 },
+              ]
+            : [
+                { x: 5, y: 10, w: 19, h: 37 },
+                { x: 26, y: 10, w: 19, h: 37 },
+                { x: 5, y: 52, w: 40, h: 38 },
+                { x: 55, y: 10, w: 39, h: 37 },
+                { x: 55, y: 52, w: 39, h: 38 },
               ];
         batch.forEach((ph, idx) => {
           const b = boxes[idx] || boxes[boxes.length - 1];
@@ -497,34 +525,39 @@ export function generateCuratedSuggestions(
     candidates.push({ ...s, spread: fixed });
   };
 
-  // 1. Double-Page Spreads (highest resolution wide/panoramic or Spreads-marked photos)
-  const spreadPicks = photos
+  // 1a. Full-Bleed Double Pages (panoramic or Spreads-marked photos filling both pages edge-to-edge)
+  const usedDoubleBleedIds = new Set<string>();
+  const doubleBleedPicks = photos
     .map((ph) => {
       const ratio = getEffectiveRatio(ph, project.photoOverrides[ph.id]?.crop);
+      const targetSpreadRatio = spreadWMm / Math.max(1, heightMm);
+      const ratioDelta = Math.abs(ratio - targetSpreadRatio);
       const isHero = ph.priority === 'hero';
       const minDim = Math.min(ph.width, ph.height);
       let score = 0;
-      if (isHero) score += 45;
+      if (isHero) score += 42;
       if (ratio >= 1.35) score += 30;
       else if (ratio >= 1.15) score += 16;
+      if (ratioDelta < 0.35) score += 10;
       if (ph.width >= 2400) score += 22;
       else if (ph.width >= 1500) score += 14;
       if (minDim < 700) score -= 25;
       return { ph, ratio, score };
     })
-    .filter((x) => x.score >= 58)
+    .filter((x) => x.score >= 56)
     .sort((a, b) => b.score - a.score)
     .slice(0, 3);
 
-  for (const { ph, ratio, score } of spreadPicks) {
+  for (const { ph, ratio, score } of doubleBleedPicks) {
+    usedDoubleBleedIds.add(ph.id);
     addCandidate({
       id: `sug_${crypto.randomUUID().slice(0, 8)}`,
-      category: 'double-page-spread',
-      title: `${ph.filename} — Panoramic Double Spread`,
+      category: 'full-bleed-double',
+      title: `${ph.filename} — Full-Bleed Double Page`,
       reason:
         ph.priority === 'hero'
-          ? `Marked as Spreads · ${ph.width}×${ph.height}px (${ratio.toFixed(2)} aspect) fills both pages seamlessly.`
-          : `Wide framing (${ratio.toFixed(2)} aspect) & high resolution (${ph.width}×${ph.height}px) suits a full 2-page spread.`,
+          ? `Marked as Spreads · ${ph.width}×${ph.height}px (${ratio.toFixed(2)} aspect) fills both facing pages edge-to-edge.`
+          : `Wide ${ratio.toFixed(2)} framing & ${ph.width}×${ph.height}px detail holds up seamlessly across a 2-page full bleed.`,
       score: Math.min(99, score),
       anchorFolder: ph.folderPath || 'Library Root',
       anchorTimestamp: ph.sortTimestamp,
@@ -532,13 +565,207 @@ export function generateCuratedSuggestions(
         id: `sp_${crypto.randomUUID().slice(0, 8)}`,
         index: 0,
         kind: 'spread',
-        title: `${ph.folderPath || 'Spread'} · Double Spread`,
+        title: `${ph.folderPath || 'Spread'} · Full-Bleed Double`,
         chapter: ph.folderPath || undefined,
-        editorialRationale: 'Curated double-page full-bleed spread.',
+        editorialRationale: 'Curated full-bleed 2-page spread spanning edge-to-edge.',
         items: [makeItem(ph, project, 0, 0, 100, 100, true, 1, 'spread')],
       },
     });
   }
+
+  // 1b. Full-Bleed Single Pages (edge-to-edge 1-page plates matching page proportions cleanly)
+  const pageTargetRatio = widthMm / Math.max(1, heightMm);
+  const singleBleedPicks = photos
+    .filter((ph) => !usedDoubleBleedIds.has(ph.id))
+    .map((ph) => {
+      const ratio = getEffectiveRatio(ph, project.photoOverrides[ph.id]?.crop);
+      const ratioFit = Math.max(0, 32 - Math.abs(ratio - pageTargetRatio) * 35);
+      const isFav = ph.favourite || ph.priority === 'favourite';
+      const minDim = Math.min(ph.width, ph.height);
+      let score = ratioFit;
+      if (isFav) score += 28;
+      if (minDim >= 1800) score += 26;
+      else if (minDim >= 1100) score += 16;
+      else if (minDim < 700) score -= 22;
+      if (ph.avgLuminance >= 20 && ph.avgLuminance <= 82) score += 8;
+      return { ph, ratio, score: Math.round(score) };
+    })
+    .filter((x) => x.score >= 54)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  for (const { ph, ratio, score } of singleBleedPicks) {
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'full-bleed-single',
+      title: `${ph.filename} — Full-Bleed Single Page`,
+      reason: `Aspect (${ratio.toFixed(2)}) matches a single page cleanly (${ph.width}×${ph.height}px) for edge-to-edge impact without heavy cropping.`,
+      score: Math.min(98, score),
+      anchorFolder: ph.folderPath || 'Library Root',
+      anchorTimestamp: ph.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'single-right',
+        title: `${ph.folderPath || 'Page'} · Full-Bleed Single`,
+        chapter: ph.folderPath || undefined,
+        editorialRationale: 'Edge-to-edge single-page full bleed.',
+        items: [makeItem(ph, project, 0, 0, 100, 100, true, 1, 'single-page')],
+      },
+    });
+  }
+
+  // 1c. Editorial Spreads (framed 2-page gallery spreads & sequential 2-page compositions)
+  const editorialSpreadPool = photos
+    .filter((ph) => !usedDoubleBleedIds.has(ph.id))
+    .map((ph) => {
+      const ratio = getEffectiveRatio(ph, project.photoOverrides[ph.id]?.crop);
+      let score = 40;
+      if (ph.priority === 'hero') score += 32;
+      else if (ph.favourite) score += 18;
+      if (ratio >= 1.2) score += 22;
+      if (ph.width >= 1600) score += 12;
+      return { ph, ratio, score };
+    })
+    .filter((x) => x.score >= 60)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 2);
+
+  for (const { ph, ratio, score } of editorialSpreadPool) {
+    const r = fitRectInBox(ph, project, 10, 10, 80, 80, spreadWMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'double-page-spread',
+      title: `${ph.filename} — Framed Gallery Spread`,
+      reason: `Wide ${ratio.toFixed(2)} composition framed generously across both pages with quiet archival margins.`,
+      score: Math.min(97, score),
+      anchorFolder: ph.folderPath || 'Library Root',
+      anchorTimestamp: ph.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: `${ph.folderPath || 'Spread'} · Gallery Spread`,
+        chapter: ph.folderPath || undefined,
+        editorialRationale: 'Wide gallery plate framed with balanced two-page margins.',
+        items: [makeItem(ph, project, r.x, r.y, r.w, r.h, false, 1)],
+      },
+    });
+  }
+
+  for (const group of groups) {
+    if (group.items.length >= 3) {
+      const [p1, p2, p3] = group.items.slice(0, 3);
+      const r1 = fitRectInBox(p1, project, 5, 10, 41, 80, spreadWMm, heightMm, 'center');
+      const r2 = fitRectInBox(p2, project, 54, 10, 40, 38, spreadWMm, heightMm, 'center');
+      const r3 = fitRectInBox(p3, project, 54, 52, 40, 38, spreadWMm, heightMm, 'center');
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'double-page-spread',
+        title: `${group.folder} · 3-Photo Narrative Spread`,
+        reason: `Pairs one anchor photograph on the left with two sequential moments stacked on the right.`,
+        score: 84,
+        anchorFolder: group.folder,
+        anchorTimestamp: p1.sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: `${group.folder} · Narrative Spread`,
+          chapter: group.folder,
+          editorialRationale: 'Structured three-photo chronological spread.',
+          items: [
+            makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+            makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+            makeItem(p3, project, r3.x, r3.y, r3.w, r3.h, false, 3),
+          ],
+        },
+      });
+      break;
+    }
+  }
+
+  // 1d. Extreme Crops & Panoramas (wide cinema/panoramic letterbox crops across 2-page spreads)
+  const panoPool = photos
+    .map((ph) => {
+      const baseRatio = ph.width / Math.max(1, ph.height);
+      let score = 45;
+      if (ph.width >= 2600) score += 26;
+      else if (ph.width >= 1800) score += 16;
+      else if (ph.width < 1200) score -= 25;
+      if (baseRatio >= 1.25) score += 14;
+      if (ph.priority === 'hero' || ph.favourite) score += 12;
+      return { ph, baseRatio, score };
+    })
+    .filter((x) => x.score >= 62)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  panoPool.forEach(({ ph, score }, idx) => {
+    // Ultra-wide ~3.2:1 to 3.8:1 crop band taken from the middle horizon of the image
+    const panoCropHeight = ph.aspectRatio >= 1.4 ? 0.38 : 0.30;
+    const panoCrop: CropState = {
+      x: 0,
+      y: Number(((1 - panoCropHeight) / 2).toFixed(2)),
+      width: 1,
+      height: panoCropHeight,
+      aspectRatioPreset: 'free',
+      rotation: 0,
+      scale: 1,
+      offsetX: 0,
+      offsetY: 0,
+    };
+    const fullBleedBand = idx === 0;
+    if (fullBleedBand) {
+      const croppedRatio = (ph.width * panoCrop.width) / Math.max(1, ph.height * panoCrop.height);
+      const bandHMm = spreadWMm / Math.max(1, croppedRatio);
+      const bandHPct = Math.min(62, Math.max(24, (bandHMm / heightMm) * 100));
+      const bandYPct = (100 - bandHPct) / 2;
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'panoramic-crop',
+        title: `${ph.filename} — Ultra-Wide Bleed Panorama`,
+        reason: `Extreme ${croppedRatio.toFixed(1)}:1 letterbox crop spans edge-to-edge across both pages with stark architectural whitespace above and below.`,
+        score: Math.min(97, score + 6),
+        anchorFolder: ph.folderPath || 'Library Root',
+        anchorTimestamp: ph.sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: `${ph.folderPath || 'Spread'} · Panoramic Crop`,
+          chapter: ph.folderPath || undefined,
+          editorialRationale: 'Extreme panoramic crop ribbon spanning full spread width.',
+          items: [
+            makeItem(ph, project, 0, bandYPct, 100, bandHPct, true, 1, 'spread', undefined, panoCrop),
+          ],
+        },
+      });
+    } else {
+      const r = fitRectInBox(ph, project, 6, 18, 88, 64, spreadWMm, heightMm, 'center', panoCrop);
+      const croppedRatio = (ph.width * panoCrop.width) / Math.max(1, ph.height * panoCrop.height);
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'panoramic-crop',
+        title: `${ph.filename} — Cinematic Strip Crop`,
+        reason: `Non-destructive ${croppedRatio.toFixed(1)}:1 panoramic slice removes distracting top/bottom edges and turns a standard frame into a wide focal strip.`,
+        score: Math.min(95, score),
+        anchorFolder: ph.folderPath || 'Library Root',
+        anchorTimestamp: ph.sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: `${ph.folderPath || 'Spread'} · Cinema Crop`,
+          chapter: ph.folderPath || undefined,
+          editorialRationale: 'Framed ultra-wide panoramic crop across both pages.',
+          items: [
+            makeItem(ph, project, r.x, r.y, r.w, r.h, false, 1, undefined, undefined, panoCrop),
+          ],
+        },
+      });
+    }
+  });
 
   // Per-folder pair/group analysis so suggestions respect folder context cleanly
   const colorPairs: Array<{ a: LibraryPhoto; b: LibraryPhoto; dist: number; score: number }> = [];

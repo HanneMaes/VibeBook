@@ -117,29 +117,18 @@ export function validateProjectForPrint(
       const effectiveDpi = Math.round(Math.min(dpiW, dpiH));
       minDpi = Math.min(minDpi, effectiveDpi);
 
-      if (effectiveDpi < 150) {
+      const lowDpiThreshold = Math.min(120, Math.round(targetDpi * 0.4));
+      if (effectiveDpi < lowDpiThreshold) {
         issues.push({
           id: `dpi-low-${item.id}`,
-          severity: 'warning',
+          severity: 'info',
           spreadIndex: sIdx,
           pageNumber: startPageNum,
           itemId: item.id,
           photoId: photo.id,
           code: 'LOW_RESOLUTION',
           message: `${photo.filename} is ${effectiveDpi} DPI at print size.`,
-          detail: `Printed at ${printedWMm.toFixed(0)}×${printedHMm.toFixed(0)}mm with ${Math.round(croppedPixelsW)}×${Math.round(croppedPixelsH)}px. Scaling the frame smaller improves sharpness.`,
-        });
-      } else if (effectiveDpi < 240) {
-        issues.push({
-          id: `dpi-warn-${item.id}`,
-          severity: 'warning',
-          spreadIndex: sIdx,
-          pageNumber: startPageNum,
-          itemId: item.id,
-          photoId: photo.id,
-          code: 'MODERATE_RESOLUTION',
-          message: `${photo.filename} is ${effectiveDpi} DPI (below 240 DPI).`,
-          detail: `Consider scaling down slightly or loosening crop for sharper print detail.`,
+          detail: `Printed at ${printedWMm.toFixed(0)}×${printedHMm.toFixed(0)}mm with ${Math.round(croppedPixelsW)}×${Math.round(croppedPixelsH)}px. Scaling the frame slightly smaller improves sharpness.`,
         });
       }
 

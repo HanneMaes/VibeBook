@@ -316,16 +316,6 @@ export const PrintExportView: React.FC<PrintExportViewProps> = ({
               <div className="py-12 text-center text-xs text-[#52525B]">
                 Running print preflight checks...
               </div>
-            ) : report.issues.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-14 text-center">
-                <CheckCircle2 className="h-10 w-10 text-emerald-600" />
-                <h3 className="mt-3 font-serif text-xl font-semibold text-[#111113]">
-                  Ready for Press
-                </h3>
-                <p className="mt-1 max-w-md text-xs text-[#52525B]">
-                  All source files are online, image resolutions satisfy print targets, and page geometry passes margin &amp; bleed checks.
-                </p>
-              </div>
             ) : (
               <GroupedDiagnostics report={report} onJumpToSpread={onJumpToSpread} />
             )}
@@ -350,12 +340,12 @@ const ISSUE_GROUP_LABELS: Record<string, { title: string; hint: string }> = {
     hint: 'Book width/height should be between 80mm and 600mm.',
   },
   LOW_RESOLUTION: {
-    title: 'Low Resolution (< 150 DPI Advisory)',
-    hint: 'PDF export still works, though scaling these frames down or replacing with larger originals improves sharpness.',
+    title: 'Optional Resolution Notes (< 120 DPI)',
+    hint: 'PDF export works normally; scaling these frames slightly smaller increases sharpness.',
   },
   MODERATE_RESOLUTION: {
-    title: 'Moderate Resolution (150–239 DPI)',
-    hint: 'Acceptable for many matte papers; scale down slightly for razor-sharp glossy prints.',
+    title: 'Moderate Resolution',
+    hint: 'Acceptable for photobook printing.',
   },
   EDGE_WITHOUT_BLEED: {
     title: 'Touches Edge Without Full Bleed',
@@ -388,116 +378,174 @@ const GroupedDiagnostics: React.FC<{
     MISSING_RECORD: true,
     PAGE_DIMENSIONS: true,
   });
+  const [showInfoTips, setShowInfoTips] = useState(false);
 
-  const errorsCount = report.issues.filter((i) => i.severity === 'error').length;
-  const warningsCount = report.issues.filter((i) => i.severity !== 'error').length;
+  const primaryIssues = report.issues.filter((i) => i.severity === 'error' || i.severity === 'warning');
+  const infoNotes = report.issues.filter((i) => i.severity === 'info');
+  const errorsCount = primaryIssues.filter((i) => i.severity === 'error').length;
+  const warningsCount = primaryIssues.filter((i) => i.severity === 'warning').length;
 
-  const grouped = new Map<string, typeof report.issues>();
-  for (const issue of report.issues) {
-    const arr = grouped.get(issue.code) || [];
+  const groupedPrimary = new Map<string, typeof report.issues>();
+  for (const issue of primaryIssues) {
+    const arr = groupedPrimary.get(issue.code) || [];
     arr.push(issue);
-    grouped.set(issue.code, arr);
+    groupedPrimary.set(issue.code, arr);
   }
 
   return (
-    <div className="mt-4 space-y-3">
-      <div
-        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-xs ${
-          errorsCount > 0
-            ? 'border-red-200 bg-red-50 text-red-800'
-            : 'border-amber-200 bg-amber-50 text-amber-900'
-        }`}
-      >
-        <div className="flex items-center gap-2 font-medium">
-          {errorsCount > 0 ? (
-            <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-          )}
-          <span>
-            {errorsCount > 0
-              ? `${errorsCount} blocking issue(s) must be resolved before exporting.`
-              : `Ready to export PDF (${warningsCount} optional print quality note${warningsCount === 1 ? '' : 's'}).`}
-          </span>
+    <div className="mt-4 space-y-4">
+      {primaryIssues.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-10 text-center">
+          <CheckCircle2 className="h-10 w-10 text-emerald-600" />
+          <h3 className="mt-3 font-serif text-xl font-semibold text-[#111113]">
+            Ready for Print
+          </h3>
+          <p className="mt-1 max-w-md text-xs text-[#52525B]">
+            All source files are online and your page margins, bleed edges, and spread geometry are ready for PDF export.
+          </p>
         </div>
-      </div>
+      ) : (
+        <>
+          <div
+            className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-xs ${
+              errorsCount > 0
+                ? 'border-red-200 bg-red-50 text-red-800'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              {errorsCount > 0 ? (
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              )}
+              <span>
+                {errorsCount > 0
+                  ? `${errorsCount} blocking issue(s) must be resolved before exporting.`
+                  : `Ready to export PDF (${warningsCount} layout note${warningsCount === 1 ? '' : 's'}).`}
+              </span>
+            </div>
+          </div>
 
-      <div className="divide-y divide-[#E4E4E7] rounded-md border border-[#E4E4E7]">
-        {Array.from(grouped.entries()).map(([code, items]) => {
-          const meta = ISSUE_GROUP_LABELS[code] || { title: code, hint: '' };
-          const hasError = items.some((i) => i.severity === 'error');
-          const isOpen = expandedCodes[code] ?? items.length <= 4;
-          const visibleItems = isOpen ? items.slice(0, 50) : [];
+          <div className="divide-y divide-[#E4E4E7] rounded-md border border-[#E4E4E7]">
+            {Array.from(groupedPrimary.entries()).map(([code, items]) => {
+              const meta = ISSUE_GROUP_LABELS[code] || { title: code, hint: '' };
+              const hasError = items.some((i) => i.severity === 'error');
+              const isOpen = expandedCodes[code] ?? items.length <= 4;
+              const visibleItems = isOpen ? items.slice(0, 50) : [];
 
-          return (
-            <div key={code} className="bg-white">
-              <button
-                type="button"
-                onClick={() =>
-                  setExpandedCodes((prev) => ({ ...prev, [code]: !isOpen }))
-                }
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[#FAFAFA]"
-              >
-                <div className="flex items-start gap-2.5">
-                  {hasError ? (
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  )}
-                  <div>
-                    <div className="text-xs font-semibold text-[#111113]">
-                      {meta.title}{' '}
-                      <span className="ml-1 font-mono text-[11px] font-normal text-[#52525B] tabular-nums">
-                        ({items.length})
-                      </span>
-                    </div>
-                    {meta.hint && (
-                      <div className="mt-0.5 text-[11px] text-[#52525B]">{meta.hint}</div>
-                    )}
-                  </div>
-                </div>
-                <span className="shrink-0 text-[11px] font-medium text-[#2563EB]">
-                  {isOpen ? 'Hide' : 'Show'}
-                </span>
-              </button>
-
-              {isOpen && (
-                <div className="divide-y divide-[#F4F4F5] border-t border-[#E4E4E7] bg-[#FAFAFA] px-4">
-                  {visibleItems.map((issue) => (
-                    <div
-                      key={issue.id}
-                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-[#111113]">
-                          {issue.message}
+              return (
+                <div key={code} className="bg-white">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedCodes((prev) => ({ ...prev, [code]: !isOpen }))
+                    }
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[#FAFAFA]"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      {hasError ? (
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                      ) : (
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      )}
+                      <div>
+                        <div className="text-xs font-semibold text-[#111113]">
+                          {meta.title}{' '}
+                          <span className="ml-1 font-mono text-[11px] font-normal text-[#52525B] tabular-nums">
+                            ({items.length})
+                          </span>
                         </div>
-                        <div className="truncate text-[11px] text-[#52525B]">
-                          {issue.detail}
-                        </div>
+                        {meta.hint && (
+                          <div className="mt-0.5 text-[11px] text-[#52525B]">{meta.hint}</div>
+                        )}
                       </div>
-                      {typeof issue.spreadIndex === 'number' && (
-                        <button
-                          type="button"
-                          onClick={() => onJumpToSpread(issue.spreadIndex!)}
-                          className="rounded border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
+                    </div>
+                    <span className="shrink-0 text-[11px] font-medium text-[#2563EB]">
+                      {isOpen ? 'Hide' : 'Show'}
+                    </span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="divide-y divide-[#F4F4F5] border-t border-[#E4E4E7] bg-[#FAFAFA] px-4">
+                      {visibleItems.map((issue) => (
+                        <div
+                          key={issue.id}
+                          className="flex items-center justify-between gap-3 py-2.5 text-xs"
                         >
-                          Spread {issue.spreadIndex + 1}
-                        </button>
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-[#111113]">
+                              {issue.message}
+                            </div>
+                            <div className="truncate text-[11px] text-[#52525B]">
+                              {issue.detail}
+                            </div>
+                          </div>
+                          {typeof issue.spreadIndex === 'number' && (
+                            <button
+                              type="button"
+                              onClick={() => onJumpToSpread(issue.spreadIndex!)}
+                              className="rounded border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
+                            >
+                              Spread {issue.spreadIndex + 1}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {items.length > 50 && (
+                        <div className="py-2 text-[11px] text-[#71717A]">
+                          Showing first 50 of {items.length} items.
+                        </div>
                       )}
                     </div>
-                  ))}
-                  {items.length > 50 && (
-                    <div className="py-2 text-[11px] text-[#71717A]">
-                      Showing first 50 of {items.length} items.
-                    </div>
                   )}
                 </div>
-              )}
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {infoNotes.length > 0 && (
+        <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA]">
+          <button
+            type="button"
+            onClick={() => setShowInfoTips((v) => !v)}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs text-[#52525B] hover:text-[#111113]"
+          >
+            <span>
+              Optional print sharpness tips ({infoNotes.length} image{infoNotes.length === 1 ? '' : 's'} below 120 DPI)
+            </span>
+            <span className="font-medium text-[#2563EB]">
+              {showInfoTips ? 'Hide' : 'View'}
+            </span>
+          </button>
+          {showInfoTips && (
+            <div className="divide-y divide-[#E4E4E7] border-t border-[#E4E4E7] bg-white px-4">
+              {infoNotes.slice(0, 30).map((issue) => (
+                <div
+                  key={issue.id}
+                  className="flex items-center justify-between gap-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-[#111113]">{issue.message}</div>
+                    <div className="truncate text-[11px] text-[#52525B]">{issue.detail}</div>
+                  </div>
+                  {typeof issue.spreadIndex === 'number' && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToSpread(issue.spreadIndex!)}
+                      className="rounded border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
+                    >
+                      Spread {issue.spreadIndex + 1}
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
-          );
-        })}
-      </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

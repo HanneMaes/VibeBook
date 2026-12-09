@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# VibeBook NixOS launcher: pulls the latest code, ensures dependencies, and starts the local server.
+# VibeBook launcher (NixOS & Linux/WSL): pulls the latest GitHub code, starts the server, and opens the URL.
 # Usage:
-#   ./run-nixos.sh                              # Pull latest & run dev server on http://127.0.0.1:3000
-#   ./run-nixos.sh --prod                       # Pull latest, build production bundle, & serve
-#   ./run-nixos.sh <github-url> [target-dir]    # Clone/link GitHub repo, pull latest, & run
-#   REPO_URL=<github-url> ./run-nixos.sh        # Same as above via environment variable
+#   ./pull-and-launch.sh                              # Pull latest, run dev server, & open browser
+#   ./pull-and-launch.sh --prod                       # Pull latest, build production bundle, & open browser
+#   ./pull-and-launch.sh <github-url> [target-dir]    # Clone/link GitHub repo, pull latest, run, & open browser
+#   REPO_URL=<github-url> ./pull-and-launch.sh        # Same as above via environment variable
 
 MODE="dev"
+OPEN_BROWSER="1"
 TARGET_DIR=""
 ARG_REPO_URL=""
 
@@ -17,9 +18,13 @@ for arg in "$@"; do
     --prod|--production)
       MODE="prod"
       ;;
+    --no-open)
+      OPEN_BROWSER="0"
+      ;;
     -h|--help)
-      echo "Usage: $0 [--prod] [github-url] [repo-dir]"
+      echo "Usage: $0 [--prod] [--no-open] [github-url] [repo-dir]"
       echo "  --prod      Build and run in production mode"
+      echo "  --no-open   Start server without opening the browser automatically"
       echo "  github-url  Optional GitHub repo URL (or set REPO_URL=...)"
       exit 0
       ;;
@@ -106,13 +111,55 @@ npm install
 
 export HOST="${HOST:-127.0.0.1}"
 export PORT="${PORT:-3000}"
+APP_URL="http://${HOST}:${PORT}"
+
+open_browser() {
+  local url="$1"
+  if [ "$OPEN_BROWSER" != "1" ]; then
+    return 0
+  fi
+
+  # Wait briefly until the local server responds
+  for _ in $(seq 1 50); do
+    if node -e "fetch('${url}/api/library').then(() => process.exit(0)).catch(() => process.exit(1))" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.4
+  done
+
+  echo "Opening ${url}..."
+  if command -v wslview >/dev/null 2>&1; then
+    wslview "$url" >/dev/null 2>&1 &
+  elif [ -n "${WSL_DISTRO_NAME:-}" ] && command -v cmd.exe >/dev/null 2>&1; then
+    cmd.exe /c start "" "$url" >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$url" >/dev/null 2>&1 &
+  elif command -v open >/dev/null 2>&1; then
+    open "$url" >/dev/null 2>&1 &
+  else
+    echo "Open ${url} in your browser."
+  fi
+}
+
+SERVER_PID=""
+cleanup() {
+  if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
 
 if [ "$MODE" = "prod" ]; then
   echo "Building VibeBook..."
   npm run build
-  echo "Starting VibeBook at http://${HOST}:${PORT}"
-  exec env NODE_ENV=production npm start
+  echo "Starting VibeBook at ${APP_URL}"
+  NODE_ENV=production npm start &
+  SERVER_PID=$!
 else
-  echo "Starting VibeBook at http://${HOST}:${PORT}"
-  exec npm run dev
+  echo "Starting VibeBook at ${APP_URL}"
+  npm run dev &
+  SERVER_PID=$!
 fi
+
+open_browser "$APP_URL"
+wait "$SERVER_PID"

@@ -12,14 +12,15 @@ interface CropModalProps {
 }
 
 const ASPECT_PRESETS: Array<{ id: string; label: string; ratio: number | null }> = [
-  { id: 'original', label: 'Original', ratio: null },
   { id: 'free', label: 'Free', ratio: null },
+  { id: 'original', label: 'Original', ratio: null },
   { id: '3:2', label: '3:2', ratio: 1.5 },
   { id: '2:3', label: '2:3', ratio: 2 / 3 },
   { id: '4:3', label: '4:3', ratio: 4 / 3 },
   { id: '4:5', label: '4:5', ratio: 0.8 },
   { id: '1:1', label: '1:1', ratio: 1 },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '3:1', label: '3:1 Pano', ratio: 3 },
 ];
 
 export const CropModal: React.FC<CropModalProps> = ({
@@ -45,7 +46,17 @@ export const CropModal: React.FC<CropModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setCrop(initialCrop);
+      const isUntouchedOriginal =
+        initialCrop.aspectRatioPreset === 'original' &&
+        initialCrop.x === 0 &&
+        initialCrop.y === 0 &&
+        initialCrop.width === 1 &&
+        initialCrop.height === 1;
+      setCrop(
+        isUntouchedOriginal
+          ? { ...initialCrop, aspectRatioPreset: 'free' }
+          : initialCrop
+      );
       setAlternatives(initialAlts);
       setCompareAltId(initialAlts[0]?.id ?? null);
     }
@@ -353,7 +364,7 @@ export const CropModal: React.FC<CropModalProps> = ({
               {/* Aspect Ratio */}
               <div>
                 <div className="mb-2 text-xs font-medium text-[#A1A1AA]">Aspect Ratio</div>
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {ASPECT_PRESETS.map((p) => (
                     <button
                       key={p.id}
@@ -423,7 +434,19 @@ export const CropModal: React.FC<CropModalProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => applyPreset('original')}
+                  onClick={() =>
+                    setCrop({
+                      x: 0,
+                      y: 0,
+                      width: 1,
+                      height: 1,
+                      aspectRatioPreset: 'free',
+                      rotation: 0,
+                      scale: 1,
+                      offsetX: 0,
+                      offsetY: 0,
+                    })
+                  }
                   className="w-full rounded border border-[#27272A] bg-[#202024] py-2 text-xs font-medium text-[#E4E4E7] hover:bg-[#27272A]"
                 >
                   Reset to Original Composition

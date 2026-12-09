@@ -40,6 +40,7 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
     summary:
       'Reusable photograph-level preferences stay attached to your library across projects, while book selections, crops, and spreads remain isolated per book.',
     capabilities: [
+      'Dedicated Spread, Favourite (Star), and Include-in-Book buttons directly on every photo card',
       'Persistent Standard, Favourite (solo page), and Spreads (2-page spread) priority markers reusable across every book',
       'Reusable photograph-level editorial notes stored independently from project files',
       'Auto-saves every edit directly to ~/Downloads/<project-name>-autosave.json',
@@ -55,8 +56,7 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
     summary:
       'Experiment freely with framing, aspect ratios, straightening, and alternative compositions without ever touching the source photograph on disk.',
     capabilities: [
-      'Interactive drag-and-resize crop rectangle with rule-of-thirds overlay',
-      'Standard and custom aspect ratios: Original, Free, 3:2, 2:3, 4:3, 4:5, 1:1, and 16:9',
+      'Free aspect-ratio crop handles by default plus Original, 3:2, 2:3, 4:3, 4:5, 1:1, 16:9, and 3:1 Pano presets',
       'Fine rotation straightening (-45° to +45°), ±90° turns, and frame scale controls',
       'Save named crop alternatives per project and compare them side by side',
       'One-click reset to the original composition at any time',
@@ -71,8 +71,8 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
       'Compose your book chronologically while keeping folders separated, then pick only the strongest creative spread suggestions to include.',
     capabilities: [
       'Custom book dimensions in millimetres plus presets (Editorial Portrait, Landscape, Gallery Square, A4)',
-      'Strict folder separation ordered chronologically, with Favourites on solo pages and Spreads across 2 pages (zero blank facing pages)',
-      'Curated top-scoring suggestions across Experimental, Asymmetrical, Colour Relationships, Contrasting Pictures, Multi-Photo Collages, and Double-Page Spreads',
+      'Strict folder separation ordered chronologically, mixing multi-photo spreads with Favourites on solo pages and Spreads across 2 pages (zero blank facing pages)',
+      'Large curated previews across Full-Bleed Double Pages, Full-Bleed Single Pages, 2-Page Spreads, Extreme Panoramic Crops, Experimental, Asymmetrical, Colour Relationships, Contrasting Pictures, and Multi-Photo Collages',
       'Select only the highlighted suggestions you love to include in your final book',
     ],
   },
@@ -82,10 +82,10 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
     workspaceLabel: 'Open Book Studio',
     targetTab: 'studio',
     summary:
-      'Scroll smoothly through every page of your book and drag photographs across pages, between spreads, or onto new pages.',
+      'Scroll smoothly through every page of your book and drag photographs across pages, between spreads, or onto new 2-page spreads.',
     capabilities: [
       'Continuous scrollable canvas showing every spread and page in your book',
-      'Drag photographs between existing pages/spreads, from the filmstrip, or between spreads to insert new pages',
+      'Drag photographs between existing spreads, from the filmstrip, or between spreads to insert new 2-page spreads',
       'Aspect-ratio-locked scaling, repositioning, rotation, duplication, and reversible 1-page or 2-page full-bleed toggles',
       'Book-wide visual style presets (Archival White, Warm Linen, Dark Gallery, Swiss Grid, Raw Bleed)',
       'Global background, frame thickness/colour, margin, and gap controls overridable per page or photograph',
@@ -150,9 +150,9 @@ export const FeaturesView: React.FC<FeaturesViewProps> = ({ onNavigate }) => {
             </div>
             <div>
               <div className="font-serif text-2xl font-semibold text-[#111113] tabular-nums">
-                6 Highlights
+                8 Highlights
               </div>
-              <div className="mt-0.5 text-xs text-[#52525B]">Curated spread suggestions</div>
+              <div className="mt-0.5 text-xs text-[#52525B]">Curated spreads &amp; full bleeds</div>
             </div>
             <div>
               <div className="font-serif text-2xl font-semibold text-[#111113] tabular-nums">

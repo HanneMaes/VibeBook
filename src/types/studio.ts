@@ -203,12 +203,15 @@ export interface BookSpread {
 }
 
 export type HighlightCategory =
-  | 'experimental'
-  | 'asymmetrical'
+  | 'double-page-spread'
+  | 'full-bleed-double'
+  | 'full-bleed-single'
+  | 'panoramic-crop'
   | 'color-relationships'
   | 'contrasting'
+  | 'asymmetrical'
   | 'collage'
-  | 'double-page-spread';
+  | 'experimental';
 
 export interface LayoutSuggestion {
   id: string;

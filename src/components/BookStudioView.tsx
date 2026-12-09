@@ -478,10 +478,10 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         photo,
         moved.crop,
         moved.rotationDeg,
-        kind === 'spread' ? 28 : 12,
-        12,
-        kind === 'spread' ? 44 : 76,
-        76,
+        kind === 'spread' ? 12 : 12,
+        10,
+        kind === 'spread' ? 76 : 76,
+        80,
         dstWMm,
         dstHMm,
         'center'
@@ -555,7 +555,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
             e.clientY >= r.top - 8 &&
             e.clientY <= r.bottom + 8
           ) {
-            foundTarget = { type: 'insert', insertIdx: Number(idxStr), kind: 'single-right' };
+            foundTarget = { type: 'insert', insertIdx: Number(idxStr), kind: 'spread' };
             break;
           }
         }
@@ -832,7 +832,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
   const insertNewSpreadWithPhoto = (
     photoId: string,
     insertAtIndex: number,
-    kind: 'single-right' | 'spread' = 'single-right'
+    kind: 'single-right' | 'spread' = 'spread'
   ) => {
     const newSp: BookSpread = {
       id: `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
@@ -1248,7 +1248,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                   setDropInsertIdx(null);
                   setIsDraggingPhoto(false);
                   if (photoId) {
-                    insertNewSpreadWithPhoto(photoId, idx, 'single-right');
+                    insertNewSpreadWithPhoto(photoId, idx, 'spread');
                   }
                 }}
                 className={`transition-all ${
@@ -1259,7 +1259,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                     : 'h-1'
                 }`}
               >
-                {dropInsertIdx === idx ? '+ Insert new page here' : null}
+                {dropInsertIdx === idx ? '+ Insert new 2-page spread here' : null}
               </div>
 
               <div
@@ -1578,7 +1578,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                       setDropInsertIdx(null);
                       setIsDraggingPhoto(false);
                       if (photoId) {
-                        insertNewSpreadWithPhoto(photoId, spIdx, 'single-right');
+                        insertNewSpreadWithPhoto(photoId, spIdx, 'spread');
                       }
                     }}
                     className={`w-full transition-all ${
@@ -1590,9 +1590,9 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                     }`}
                   >
                     {isInsertHovered
-                      ? '+ Release here to put photo on a new page'
+                      ? '+ Release here to create a new 2-page spread'
                       : isDraggingPhoto || isMovingPlacedItem
-                      ? '+ Drop between pages for a new page'
+                      ? '+ Drop between spreads for a new 2-page spread'
                       : null}
                   </div>
 

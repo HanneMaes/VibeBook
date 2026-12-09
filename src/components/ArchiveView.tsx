@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   CheckSquare,
   Crop,
   FolderPlus,
@@ -394,7 +395,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       {/* Top Action Overlays — visible when active or on hover */}
                       <div
                         className={`absolute right-2 top-2 flex items-center gap-1 transition-opacity ${
-                          photo.favourite || inBook
+                          photo.favourite || photo.priority === 'hero' || inBook
                             ? 'opacity-100'
                             : 'opacity-0 group-hover:opacity-100'
                         }`}
@@ -404,31 +405,44 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           type="button"
                           title={
                             photo.priority === 'hero'
-                              ? 'Spreads (2-page spread priority — click to reset)'
-                              : photo.favourite
-                              ? 'Favourite (solo page priority — click to promote to Spreads)'
-                              : 'Mark as Favourite'
+                              ? 'Spreads active (spans 2-page spread — click to remove)'
+                              : 'Mark for 2-Page Spread'
                           }
-                          onClick={() => {
-                            const nextPriority: PhotoPriority =
-                              photo.priority === 'standard'
-                                ? 'favourite'
-                                : photo.priority === 'favourite'
-                                ? 'hero'
-                                : 'standard';
-                            onUpdatePhotoMeta(photo.id, { priority: nextPriority });
-                          }}
-                          className={`rounded p-1.5 transition-colors ${
+                          onClick={() =>
+                            onUpdatePhotoMeta(photo.id, {
+                              priority: photo.priority === 'hero' ? 'standard' : 'hero',
+                            })
+                          }
+                          className={`flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
                             photo.priority === 'hero'
                               ? 'bg-[#2563EB] text-white'
-                              : photo.favourite
+                              : 'bg-white/90 text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          <BookOpen className="h-3 w-3" />
+                          <span>Spread</span>
+                        </button>
+                        <button
+                          type="button"
+                          title={
+                            photo.priority === 'favourite'
+                              ? 'Favourite active (solo page — click to remove)'
+                              : 'Mark as Favourite (solo page)'
+                          }
+                          onClick={() =>
+                            onUpdatePhotoMeta(photo.id, {
+                              priority: photo.priority === 'favourite' ? 'standard' : 'favourite',
+                            })
+                          }
+                          className={`rounded p-1.5 transition-colors ${
+                            photo.priority === 'favourite'
                               ? 'bg-[#111113] text-amber-300'
                               : 'bg-white/90 text-[#52525B] hover:text-[#111113]'
                           }`}
                         >
                           <Star
                             className="h-3.5 w-3.5"
-                            fill={photo.favourite ? 'currentColor' : 'none'}
+                            fill={photo.priority === 'favourite' ? 'currentColor' : 'none'}
                           />
                         </button>
                         {project && photo.status === 'online' && (

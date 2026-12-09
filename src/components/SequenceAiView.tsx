@@ -71,13 +71,21 @@ const CATEGORY_META: Record<
   HighlightCategory,
   { label: string; shortLabel: string }
 > = {
-  experimental: {
-    label: 'Experimental',
-    shortLabel: 'Experimental',
+  'full-bleed-double': {
+    label: 'Full-Bleed Double Pages',
+    shortLabel: 'Full Bleed Double',
   },
-  asymmetrical: {
-    label: 'Asymmetrical',
-    shortLabel: 'Asymmetrical',
+  'full-bleed-single': {
+    label: 'Full-Bleed Single Pages',
+    shortLabel: 'Full Bleed Single',
+  },
+  'double-page-spread': {
+    label: 'Spreads (2-Page)',
+    shortLabel: 'Spreads',
+  },
+  'panoramic-crop': {
+    label: 'Extreme Crops & Panoramas',
+    shortLabel: 'Panoramas',
   },
   'color-relationships': {
     label: 'Colour Relationships',
@@ -87,15 +95,71 @@ const CATEGORY_META: Record<
     label: 'Contrasting Pictures',
     shortLabel: 'Contrasting',
   },
+  asymmetrical: {
+    label: 'Asymmetrical',
+    shortLabel: 'Asymmetrical',
+  },
   collage: {
     label: 'Collage (Lots of Small Pictures)',
     shortLabel: 'Collage Grid',
   },
-  'double-page-spread': {
-    label: 'Double-Page Spreads',
-    shortLabel: 'Double Spread',
+  experimental: {
+    label: 'Experimental',
+    shortLabel: 'Experimental',
   },
 };
+
+function computeSuggestionCropStyle(
+  photo: LibraryPhoto | undefined,
+  crop: BookProject['spreads'][number]['items'][number]['crop'] | undefined,
+  frameWPct: number,
+  frameHPct: number,
+  spreadWMm: number,
+  spreadHMm: number
+): React.CSSProperties | undefined {
+  if (!photo || !crop) return undefined;
+  const cx = Math.max(0, Math.min(0.99, crop.x ?? 0));
+  const cy = Math.max(0, Math.min(0.99, crop.y ?? 0));
+  const cw = Math.max(0.01, Math.min(1 - cx, crop.width ?? 1));
+  const ch = Math.max(0.01, Math.min(1 - cy, crop.height ?? 1));
+  const scale = Math.max(1, crop.scale || 1);
+
+  if (cx === 0 && cy === 0 && cw === 1 && ch === 1 && scale === 1 && !crop.rotation) {
+    return undefined;
+  }
+
+  const framePhysW = Math.max(0.1, (frameWPct / 100) * spreadWMm);
+  const framePhysH = Math.max(0.1, (frameHPct / 100) * spreadHMm);
+  const frameRatio = framePhysW / framePhysH;
+  const cropRatio = (photo.width * cw) / Math.max(1, photo.height * ch);
+
+  let cropBoxW = 100 * scale;
+  let cropBoxH = 100 * scale;
+  if (cropRatio > frameRatio) {
+    cropBoxH = 100 * scale;
+    cropBoxW = (cropRatio / frameRatio) * 100 * scale;
+  } else {
+    cropBoxW = 100 * scale;
+    cropBoxH = (frameRatio / cropRatio) * 100 * scale;
+  }
+
+  const imgW = cropBoxW / cw;
+  const imgH = cropBoxH / ch;
+  const cropCenterX = cx + cw / 2;
+  const cropCenterY = cy + ch / 2;
+
+  return {
+    position: 'absolute',
+    left: `${50 - cropCenterX * imgW}%`,
+    top: `${50 - cropCenterY * imgH}%`,
+    width: `${imgW}%`,
+    height: `${imgH}%`,
+    maxWidth: 'none',
+    maxHeight: 'none',
+    transform: crop.rotation ? `rotate(${crop.rotation}deg)` : undefined,
+    transformOrigin: 'center center',
+  };
+}
 
 export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
   project,
@@ -436,7 +500,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
             <div className="mt-4 flex flex-wrap gap-4 border-t border-[#E4E4E7] pt-4 text-xs">
               {(
                 [
-                  ['preferSinglePhotoPages', 'Favour single-photo pages'],
+                  ['preferSinglePhotoPages', 'Only 1 photo per page (no multi-photo spreads)'],
                   ['allowDoublePageSpreads', 'Allow double-page spreads'],
                   ['allowFullBleed', 'Allow full-bleed edges'],
                   ['allowAsymmetry', 'Use asymmetrical compositions'],
@@ -472,7 +536,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 Chronological Layout &amp; Best Suggestions
               </h2>
               <p className="mt-0.5 text-xs text-[#52525B]">
-                Builds one clean chronological book keeping every folder separate, plus finds only the strongest optional spread ideas to add.
+                Step 1 prepares a chronological book (folders kept separate) and finds the best creative suggestions below. Step 2 sends that layout into Book Studio.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -485,12 +549,12 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 {generating ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Analyzing &amp; Sequencing...
+                    Scanning &amp; Sequencing...
                   </>
                 ) : (
                   <>
                     <LayoutGrid className="h-4 w-4" />
-                    Arrange Book &amp; Find Best Suggestions
+                    1. Generate Preview &amp; Suggestions
                   </>
                 )}
               </button>
@@ -502,8 +566,8 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 >
                   <Check className="h-4 w-4" />
                   {selectedSugIds.length > 0
-                    ? `Apply Book + ${selectedSugIds.length} Selected`
-                    : 'Apply Chronological Book'}
+                    ? `2. Apply to Studio (+${selectedSugIds.length} Selected)`
+                    : '2. Apply to Book Studio'}
                 </button>
               )}
             </div>
@@ -523,16 +587,16 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-2.5 text-xs text-[#52525B]">
               <span>
                 <span className="font-semibold text-[#111113]">
-                  Ready: {baseProposal.spreads.length} chronological spreads
+                  Draft Ready: {baseProposal.spreads.length} chronological spreads
                 </span>{' '}
-                (folders kept separated, zero blank facing pages)
+                — review the suggestions below, check the ones you want, then click <span className="font-medium text-[#111113]">Apply to Book Studio</span>.
               </span>
               <button
                 type="button"
                 onClick={onGoToStudio}
                 className="font-medium text-[#2563EB] hover:underline"
               >
-                Open in Studio →
+                Open Studio →
               </button>
             </div>
           )}
@@ -623,74 +687,109 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               })}
             </div>
 
-            {/* Curated Suggestion Cards */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {/* Curated Suggestion Cards — Spacious 2-Column Large Previews */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               {filteredSuggestions.map((sug) => {
                 const isSelected = selectedSugIds.includes(sug.id);
                 const wasAdded = justAddedId === sug.id;
                 const sp = sug.spread;
+                const isSpread = sp.kind === 'spread';
+                const spWMm = isSpread ? project.format.widthMm * 2 : project.format.widthMm;
+                const spHMm = project.format.heightMm;
+                const formatTag =
+                  sug.category === 'full-bleed-double'
+                    ? '2-Page Full Bleed'
+                    : sug.category === 'full-bleed-single'
+                    ? '1-Page Full Bleed'
+                    : sug.category === 'panoramic-crop'
+                    ? 'Ultra-Wide Crop'
+                    : isSpread
+                    ? '2-Page Spread'
+                    : '1-Page Plate';
                 return (
                   <div
                     key={sug.id}
                     onClick={() => toggleSuggestion(sug.id)}
-                    className={`flex cursor-pointer flex-col justify-between rounded-lg border bg-white p-4 transition-colors ${
+                    className={`flex cursor-pointer flex-col justify-between rounded-lg border bg-white p-5 transition-colors ${
                       isSelected
                         ? 'border-[#2563EB] ring-1 ring-[#2563EB]'
                         : 'border-[#E4E4E7] hover:border-[#A1A1AA]'
                     }`}
                   >
                     <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="rounded bg-[#F4F4F5] px-2 py-0.5 text-[10px] font-semibold text-[#111113]">
-                          {CATEGORY_META[sug.category].label}
-                        </span>
-                        <span className="font-mono text-[11px] font-medium text-[#2563EB] tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-[#F4F4F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#111113]">
+                            {CATEGORY_META[sug.category].label}
+                          </span>
+                          <span className="text-[11px] text-[#71717A]">{formatTag}</span>
+                        </div>
+                        <span className="font-mono text-xs font-medium text-[#2563EB] tabular-nums">
                           {sug.score}% match
                         </span>
                       </div>
 
-                      {/* Unstretched Spread Miniature */}
-                      <div className="mt-3 flex items-center justify-center rounded border border-[#E4E4E7] bg-[#F6F6F5] p-3">
+                      {/* Large Unstretched Spread Preview */}
+                      <div className="mt-3.5 flex min-h-[250px] items-center justify-center rounded-md border border-[#E4E4E7] bg-[#EFEFED] p-5 sm:min-h-[280px]">
                         <div
-                          className="relative overflow-hidden border border-black/10 shadow-xs"
+                          className="relative overflow-hidden border border-black/15 shadow-md"
                           style={{
                             backgroundColor:
                               sp.spreadOverrides?.backgroundColor ||
                               project.globalDesign.backgroundColor,
-                            aspectRatio:
-                              sp.kind === 'spread'
-                                ? `${(project.format.widthMm * 2) / project.format.heightMm}`
-                                : `${project.format.widthMm / project.format.heightMm}`,
-                            height: '110px',
+                            aspectRatio: isSpread
+                              ? `${(project.format.widthMm * 2) / project.format.heightMm}`
+                              : `${project.format.widthMm / project.format.heightMm}`,
+                            width: isSpread ? '100%' : 'auto',
+                            maxWidth: isSpread ? '480px' : '240px',
+                            height: isSpread ? 'auto' : '240px',
+                            maxHeight: '250px',
                           }}
                         >
-                          {sp.kind === 'spread' && (
-                            <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-black/15" />
+                          {isSpread && (
+                            <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px bg-black/20" />
                           )}
-                          {sp.items.map((item) => (
-                            <div
-                              key={item.id}
-                              className="absolute overflow-hidden"
-                              style={{
-                                left: `${item.xPct}%`,
-                                top: `${item.yPct}%`,
-                                width: `${item.wPct}%`,
-                                height: `${item.hPct}%`,
-                              }}
-                            >
-                              <img
-                                src={`/api/media/thumb/${item.photoId}`}
-                                alt=""
-                                className={`h-full w-full ${
-                                  item.fullBleed ? 'object-cover' : 'object-contain'
-                                }`}
-                              />
-                            </div>
-                          ))}
+                          {sp.items.map((item) => {
+                            const photo = photosMap[item.photoId];
+                            const cropStyle = computeSuggestionCropStyle(
+                              photo,
+                              item.crop,
+                              item.wPct,
+                              item.hPct,
+                              spWMm,
+                              spHMm
+                            );
+                            return (
+                              <div
+                                key={item.id}
+                                className="absolute overflow-hidden"
+                                style={{
+                                  left: `${item.xPct}%`,
+                                  top: `${item.yPct}%`,
+                                  width: `${item.wPct}%`,
+                                  height: `${item.hPct}%`,
+                                  zIndex: item.zIndex,
+                                }}
+                              >
+                                <img
+                                  src={`/api/media/thumb/${item.photoId}`}
+                                  alt=""
+                                  style={cropStyle}
+                                  className={
+                                    cropStyle
+                                      ? undefined
+                                      : `h-full w-full ${
+                                          item.fullBleed ? 'object-cover' : 'object-contain'
+                                        }`
+                                  }
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
 
-                      <h4 className="mt-3 text-sm font-semibold text-[#111113]">
+                      <h4 className="mt-4 text-base font-semibold text-[#111113]">
                         {sug.title}
                       </h4>
                       <p className="mt-1 text-xs leading-relaxed text-[#52525B]">
@@ -698,18 +797,18 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-[#F4F4F5] pt-3">
+                    <div className="mt-4 flex items-center justify-between border-t border-[#F4F4F5] pt-3.5">
                       <label
-                        className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[#111113]"
+                        className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#111113]"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => toggleSuggestion(sug.id)}
-                          className="h-3.5 w-3.5 accent-[#2563EB]"
+                          className="h-4 w-4 accent-[#2563EB]"
                         />
-                        <span>Include</span>
+                        <span>Include in Chronological Book</span>
                       </label>
                       <button
                         type="button"
@@ -717,7 +816,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                           e.stopPropagation();
                           addSuggestionToBook(sug);
                         }}
-                        className={`flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`flex items-center gap-1 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                           wasAdded
                             ? 'bg-emerald-600 text-white'
                             : 'border border-[#E4E4E7] bg-[#FAFAFA] text-[#111113] hover:bg-[#111113] hover:text-white'
@@ -725,13 +824,13 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                       >
                         {wasAdded ? (
                           <>
-                            <Check className="h-3 w-3" />
+                            <Check className="h-3.5 w-3.5" />
                             Added
                           </>
                         ) : (
                           <>
-                            <Plus className="h-3 w-3" />
-                            Add Spread
+                            <Plus className="h-3.5 w-3.5" />
+                            {isSpread ? 'Add Spread' : 'Add Page'}
                           </>
                         )}
                       </button>
