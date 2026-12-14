@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -326,15 +327,39 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
       .filter((p): p is LibraryPhoto => Boolean(p) && p.status === 'online');
   }, [project.selectedPhotoIds, photosMap]);
 
-  const usageCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const sp of project.spreads) {
+  const photoOccurrences = useMemo(() => {
+    const map: Record<string, Array<{ spreadId: string; spreadIdx: number; spreadTitle: string }>> = {};
+    for (let i = 0; i < project.spreads.length; i++) {
+      const sp = project.spreads[i];
       for (const it of sp.items) {
-        counts[it.photoId] = (counts[it.photoId] || 0) + 1;
+        if (!map[it.photoId]) map[it.photoId] = [];
+        map[it.photoId].push({
+          spreadId: sp.id,
+          spreadIdx: i,
+          spreadTitle: `${i + 1}. ${sp.title || 'Spread'}`,
+        });
       }
     }
-    return counts;
+    return map;
   }, [project.spreads]);
+
+  const duplicatePhotosInBook = useMemo(() => {
+    return Object.entries(photoOccurrences)
+      .filter(([, locs]) => locs.length > 1)
+      .map(([photoId, locs]) => ({
+        photoId,
+        filename: photosMap[photoId]?.filename || photoId,
+        locs,
+      }));
+  }, [photoOccurrences, photosMap]);
+
+  const usageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [photoId, locs] of Object.entries(photoOccurrences)) {
+      counts[photoId] = locs.length;
+    }
+    return counts;
+  }, [photoOccurrences]);
 
   const scopedCss = useMemo(() => scopeBookCss(project.customCss), [project.customCss]);
 
@@ -902,6 +927,8 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
       ...target,
       id: `sp_${Date.now().toString(36)}`,
       title: `${target.title || 'Spread'} Copy`,
+      manuallyEdited: true,
+      sourceSuggestionId: undefined,
       items: target.items.map((it, i) => ({
         ...it,
         id: `it_${Date.now().toString(36)}_${i}`,
@@ -1557,6 +1584,43 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
           </div>
         )}
 
+        {duplicatePhotosInBook.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-amber-300 bg-amber-50 px-5 py-2 text-xs text-amber-950">
+            <span className="flex items-center gap-1.5 font-semibold text-amber-900 shrink-0">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+              {duplicatePhotosInBook.length}{' '}
+              {duplicatePhotosInBook.length === 1 ? 'photo appears' : 'photos appear'} on more than
+              one page:
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {duplicatePhotosInBook.map((dup) => (
+                <span
+                  key={dup.photoId}
+                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px]"
+                >
+                  <span className="font-medium text-[#111113] max-w-[140px] truncate">
+                    {dup.filename}
+                  </span>
+                  <span className="text-amber-700">({dup.locs.length}×:</span>
+                  {dup.locs.map((loc, idx) => (
+                    <button
+                      key={`${dup.photoId}-${loc.spreadIdx}-${idx}`}
+                      type="button"
+                      onClick={() => scrollToSpread(loc.spreadId, loc.spreadIdx)}
+                      className="font-semibold text-[#2563EB] hover:underline tabular-nums"
+                      title={`Jump to ${loc.spreadTitle}`}
+                    >
+                      P{loc.spreadIdx + 1}
+                      {idx < dup.locs.length - 1 ? ',' : ''}
+                    </button>
+                  ))}
+                  <span className="text-amber-700">)</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Continuous Scrollable Book Canvas Showing ALL Pages/Spreads */}
         <div
           ref={stageScrollRef}
@@ -1646,8 +1710,8 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                     }}
                     className="flex w-full flex-col items-center"
                   >
-                    <div className="mb-2 flex w-full items-center justify-between text-xs text-[#52525B]">
-                      <div className="flex items-center gap-2">
+                    <div className="mb-2 flex w-full flex-wrap items-center justify-between gap-2 text-xs text-[#52525B]">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`font-medium ${
                             isSpActive ? 'text-[#111113]' : 'text-[#52525B]'
@@ -1658,6 +1722,15 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                         <span className="text-[11px] text-[#71717A] tabular-nums">
                           ({sp.kind === 'spread' ? '2 pages' : '1 page'})
                         </span>
+                        {sp.items.some((it) => (photoOccurrences[it.photoId]?.length || 0) > 1) && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900"
+                            title="One or more photos on this spread also appear on another page"
+                          >
+                            <AlertTriangle className="h-3 w-3 text-amber-600" />
+                            Duplicate photo across pages
+                          </span>
+                        )}
                       </div>
                       {isCrossHovered && (
                         <span className="rounded bg-[#2563EB] px-2 py-0.5 text-[11px] font-medium text-white">
@@ -1906,6 +1979,17 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                     ) : (
                                       <div className="flex h-full w-full items-center justify-center text-xs text-red-600">
                                         Missing Photo
+                                      </div>
+                                    )}
+                                    {(photoOccurrences[item.photoId]?.length || 0) > 1 && (
+                                      <div
+                                        title={`${photo?.filename || 'Photo'} is shown ${
+                                          photoOccurrences[item.photoId].length
+                                        } times in this book`}
+                                        className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded border border-amber-400 bg-amber-100/95 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950 shadow-xs"
+                                      >
+                                        <AlertTriangle className="h-2.5 w-2.5 text-amber-700" />
+                                        {photoOccurrences[item.photoId].length}×
                                       </div>
                                     )}
                                   </div>
@@ -2337,7 +2421,26 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-[#52525B] tabular-nums">
                     <span className="truncate">{photo.filename}</span>
-                    <span className="shrink-0">{used > 0 ? `${used}×` : '0'}</span>
+                    {used > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const locs = photoOccurrences[photo.id] || [];
+                          if (locs.length > 0) {
+                            const nextLoc =
+                              locs.find((l) => l.spreadIdx !== activeSpreadIndex) || locs[0];
+                            scrollToSpread(nextLoc.spreadId, nextLoc.spreadIdx);
+                          }
+                        }}
+                        title={`Warning: placed ${used}× across pages (click to jump)`}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1 py-0.2 font-semibold text-amber-900 hover:bg-amber-200"
+                      >
+                        <AlertTriangle className="h-2.5 w-2.5 text-amber-700" />
+                        {used}×
+                      </button>
+                    ) : (
+                      <span className="shrink-0">{used > 0 ? `${used}×` : '0'}</span>
+                    )}
                   </div>
                 </div>
               );

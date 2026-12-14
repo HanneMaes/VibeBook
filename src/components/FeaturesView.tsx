@@ -43,7 +43,8 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
       'Dedicated Spread, Favourite (Star), and Include-in-Book buttons directly on every photo card',
       'Persistent Standard, Favourite (solo page), and Spreads (2-page spread) priority markers reusable across every book',
       'Reusable photograph-level editorial notes stored independently from project files',
-      'Auto-saves every edit directly to ~/Downloads/<project-name>-autosave.json',
+      'Auto-saves every edit into a portable <book-name>-vibebook.json file in your Downloads folder (plus one-click Save File download)',
+      'Non-destructive 90° left/right rotation and automatic EXIF upright orientation correction',
       'Filter by folder, favourites, spreads, book inclusion, or unresolved file paths',
       'Sort by folder + chronology, chronological timestamp, luminance, or aspect ratio',
     ],
@@ -70,7 +71,7 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
     summary:
       'Compose your book chronologically while keeping folders separated, then pick only the strongest creative spread suggestions to include.',
     capabilities: [
-      'Custom book dimensions in millimetres plus presets (Editorial Portrait, Landscape, Gallery Square, A4)',
+      'Custom book dimensions in millimetres plus 20 classical European Portrait, Landscape, and Square photobook presets (A5, Quarto, A4, A3, Folio, Coffee Table, and Square editions)',
       'Strict folder separation ordered chronologically, mixing multi-photo spreads with Favourites on solo pages and Spreads across 2 pages (zero blank facing pages)',
       'Large curated previews across Full-Bleed Double Pages, Full-Bleed Single Pages, 2-Page Spreads, Extreme Panoramic Crops, Experimental, Asymmetrical, Colour Relationships, Contrasting Pictures, and Multi-Photo Collages',
       'Select only the highlighted suggestions you love to include in your final book',
@@ -119,6 +120,21 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
       'Interactive trim, bleed, and crop-mark proof preview',
       'Export modes: Single Pages Sequential (splitting cross-gutter images accurately), Facing Spreads 2-Up, and Saddle-Stitch Booklet Imposition',
       'Configurable 150 / 300 / 350 DPI output, JPEG quality, bleed inclusion, and hairline corner crop marks',
+    ],
+  },
+  {
+    index: '08.',
+    title: 'What Is Saved in *-vibebook.json',
+    workspaceLabel: 'Open Archive',
+    targetTab: 'archive',
+    summary:
+      'Every book autosaves as one portable *-vibebook.json file in your system Downloads folder (respecting Linux XDG_DOWNLOAD_DIR) and can be downloaded anytime via Save File.',
+    capabilities: [
+      'Book details & format: title, subtitle, author, page dimensions in millimetres, bleed, safe margins, and global visual style presets',
+      'Spreads, pages & styling: full page sequence, photo coordinates and sizes, frame thickness/colour overrides, page background colours, blurred background sliders (blur, noise amount/scale, saturation), locks, captions, custom CSS, and saved layout suggestions',
+      'Non-destructive photo edits: per-book crop rectangles, saved crop alternatives, manual 90° left/right rotations, and book inclusion selections',
+      'Photo archive snapshot: source folder paths, file paths/names, pixel dimensions, EXIF telemetry, extracted 5-colour palettes, favourite/Spread priority markings, and notes',
+      'Zero image duplication: raw/JPEG photographs are never embedded in the JSON—your original files stay untouched on disk and are linked by path and SHA-256 fingerprint',
     ],
   },
 ];

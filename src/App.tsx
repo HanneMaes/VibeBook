@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookPlus, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { BookPlus, Download, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   BookProject,
   CropState,
@@ -22,7 +22,7 @@ import { CropModal } from './components/CropModal';
 
 type WorkspaceTab = 'archive' | 'sequence' | 'studio' | 'print' | 'features';
 
-const APP_VERSION = 'v0.24';
+const APP_VERSION = 'v0.30';
 
 const HEADER_PALETTE = [
   'bg-[#DBEAFE] border-[#93C5FD]', // Crisp Sky Blue
@@ -74,6 +74,7 @@ export default function App() {
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [defaultCss, setDefaultCss] = useState<string>('');
+  const [downloadsDir, setDownloadsDir] = useState<string>('');
   const [activeSpreadIndex, setActiveSpreadIndex] = useState<number>(0);
 
   const [booting, setBooting] = useState(true);
@@ -161,6 +162,7 @@ export default function App() {
 
         setLibrary(activeLib);
         setDefaultCss(projData.defaultCss);
+        if (projData.downloadsDir) setDownloadsDir(projData.downloadsDir);
 
         const onlineIds = Object.values(activeLib.photos)
           .filter((p) => p.status === 'online')
@@ -718,14 +720,14 @@ export default function App() {
               onClick={() => flushPendingSave()}
               title={
                 activeProject.autosavePath
-                  ? `Saved as single file: ${activeProject.autosavePath} (click to save immediately)`
-                  : 'Saves as a single file in Downloads (click to save immediately)'
+                  ? `Saved automatically on disk: ${activeProject.autosavePath} (click to save immediately)`
+                  : `Saves automatically in ${downloadsDir || 'Downloads'} (click to save immediately)`
               }
-              className="hover:text-[#111113] truncate max-w-[260px]"
+              className="hover:text-[#111113] truncate max-w-[290px]"
             >
               {saving
-                ? 'Saving to Downloads...'
-                : `Saved in Downloads: ${
+                ? 'Saving...'
+                : `Saved: ${
                     activeProject.autosavePath
                       ? activeProject.autosavePath.split(/[/\\]/).pop()
                       : (activeProject.title
@@ -735,6 +737,15 @@ export default function App() {
                           .replace(/^-+|-+$/g, '') || 'vibebook') + '-vibebook.json'
                   }`}
             </button>
+            <a
+              href={`/api/projects/${encodeURIComponent(activeProject.id)}/download`}
+              download
+              title={`Download a copy of this save file (${downloadsDir ? `also saved in ${downloadsDir}` : 'to browser Downloads'})`}
+              className="flex items-center gap-1 rounded border border-[#E4E4E7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3 w-3" />
+              Save File
+            </a>
           </div>
         </div>
       )}
@@ -758,6 +769,7 @@ export default function App() {
           <ArchiveView
             library={library}
             project={activeProject}
+            onUpdateProject={persistProjectUpdate}
             onOpenFolderBrowser={() => setFolderBrowserOpen(true)}
             onRescanRoot={handleRescanRoot}
             onRemoveRoot={handleRemoveRoot}

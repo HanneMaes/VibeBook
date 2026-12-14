@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Check,
   ChevronDown,
@@ -8,6 +9,8 @@ import {
   LayoutGrid,
   Loader2,
   Plus,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import type {
   BookFormat,
@@ -37,8 +40,40 @@ interface SequenceAiViewProps {
   onGoToStudio: () => void;
 }
 
-const FORMAT_PRESETS: Array<BookFormat> = [
+const FORMAT_PRESETS: Array<BookFormat & { group: 'Portrait' | 'Landscape' | 'Square' }> = [
+  // Portrait
   {
+    group: 'Portrait',
+    presetName: 'A5 Classic Portrait (148 × 210 mm)',
+    widthMm: 148,
+    heightMm: 210,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 10,
+    defaultMarginMm: 14,
+  },
+  {
+    group: 'Portrait',
+    presetName: 'European Quarto (170 × 240 mm)',
+    widthMm: 170,
+    heightMm: 240,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 10,
+    defaultMarginMm: 15,
+  },
+  {
+    group: 'Portrait',
+    presetName: 'Folio Monograph (200 × 270 mm)',
+    widthMm: 200,
+    heightMm: 270,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 12,
+    defaultMarginMm: 18,
+  },
+  {
+    group: 'Portrait',
     presetName: 'Editorial Portrait (210 × 270 mm)',
     widthMm: 210,
     heightMm: 270,
@@ -48,6 +83,68 @@ const FORMAT_PRESETS: Array<BookFormat> = [
     defaultMarginMm: 18,
   },
   {
+    group: 'Portrait',
+    presetName: 'A4 Classic Portrait (210 × 297 mm)',
+    widthMm: 210,
+    heightMm: 297,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 12,
+    defaultMarginMm: 18,
+  },
+  {
+    group: 'Portrait',
+    presetName: 'Large European Portrait (240 × 300 mm)',
+    widthMm: 240,
+    heightMm: 300,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 12,
+    defaultMarginMm: 20,
+  },
+  {
+    group: 'Portrait',
+    presetName: 'XXL Exhibition Portrait (280 × 360 mm)',
+    widthMm: 280,
+    heightMm: 360,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 14,
+    defaultMarginMm: 22,
+  },
+  {
+    group: 'Portrait',
+    presetName: 'A3 Exhibition Portrait (297 × 420 mm)',
+    widthMm: 297,
+    heightMm: 420,
+    orientation: 'portrait',
+    bleedMm: 3,
+    safeMarginMm: 14,
+    defaultMarginMm: 22,
+  },
+  // Landscape
+  {
+    group: 'Landscape',
+    presetName: 'A5 Compact Landscape (210 × 148 mm)',
+    widthMm: 210,
+    heightMm: 148,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 10,
+    defaultMarginMm: 14,
+  },
+  {
+    group: 'Landscape',
+    presetName: 'Classic European Landscape (240 × 190 mm)',
+    widthMm: 240,
+    heightMm: 190,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 12,
+    defaultMarginMm: 16,
+  },
+  {
+    group: 'Landscape',
     presetName: 'Landscape Editorial (280 × 210 mm)',
     widthMm: 280,
     heightMm: 210,
@@ -57,6 +154,68 @@ const FORMAT_PRESETS: Array<BookFormat> = [
     defaultMarginMm: 18,
   },
   {
+    group: 'Landscape',
+    presetName: 'A4 Panoramic Landscape (297 × 210 mm)',
+    widthMm: 297,
+    heightMm: 210,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 12,
+    defaultMarginMm: 18,
+  },
+  {
+    group: 'Landscape',
+    presetName: 'Coffee Table Landscape (300 × 240 mm)',
+    widthMm: 300,
+    heightMm: 240,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 12,
+    defaultMarginMm: 20,
+  },
+  {
+    group: 'Landscape',
+    presetName: 'Large Folio Landscape (340 × 270 mm)',
+    widthMm: 340,
+    heightMm: 270,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 14,
+    defaultMarginMm: 20,
+  },
+  {
+    group: 'Landscape',
+    presetName: 'XXL Panoramic Landscape (380 × 290 mm)',
+    widthMm: 380,
+    heightMm: 290,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 14,
+    defaultMarginMm: 22,
+  },
+  {
+    group: 'Landscape',
+    presetName: 'A3 Exhibition Landscape (420 × 297 mm)',
+    widthMm: 420,
+    heightMm: 297,
+    orientation: 'landscape',
+    bleedMm: 3,
+    safeMarginMm: 14,
+    defaultMarginMm: 22,
+  },
+  // Square
+  {
+    group: 'Square',
+    presetName: 'Compact Square (200 × 200 mm)',
+    widthMm: 200,
+    heightMm: 200,
+    orientation: 'square',
+    bleedMm: 3,
+    safeMarginMm: 10,
+    defaultMarginMm: 16,
+  },
+  {
+    group: 'Square',
     presetName: 'Gallery Square (240 × 240 mm)',
     widthMm: 240,
     heightMm: 240,
@@ -66,13 +225,24 @@ const FORMAT_PRESETS: Array<BookFormat> = [
     defaultMarginMm: 20,
   },
   {
-    presetName: 'A4 Classic Portrait (210 × 297 mm)',
-    widthMm: 210,
-    heightMm: 297,
-    orientation: 'portrait',
+    group: 'Square',
+    presetName: 'Classic Square (280 × 280 mm)',
+    widthMm: 280,
+    heightMm: 280,
+    orientation: 'square',
     bleedMm: 3,
     safeMarginMm: 12,
-    defaultMarginMm: 18,
+    defaultMarginMm: 20,
+  },
+  {
+    group: 'Square',
+    presetName: 'Large Collector Square (300 × 300 mm)',
+    widthMm: 300,
+    heightMm: 300,
+    orientation: 'square',
+    bleedMm: 3,
+    safeMarginMm: 14,
+    defaultMarginMm: 22,
   },
 ];
 
@@ -192,7 +362,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
 }) => {
   const [customNote, setCustomNote] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [generating, setGenerating] = useState(false);
+  const [generating, setGenerating] = useState<'book' | 'suggestions' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingApply, setPendingApply] = useState<{
     spreads: BookSpread[];
@@ -206,7 +376,11 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
   >({});
   const [blurSliderPx, setBlurSliderPx] = useState<number>(DEFAULT_BLUR_SETTINGS.blurAmount);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
-  const [lastBuiltCount, setLastBuiltCount] = useState<number | null>(null);
+  const [confirmDuplicateSugId, setConfirmDuplicateSugId] = useState<string | null>(null);
+  const [lastBuiltInfo, setLastBuiltInfo] = useState<{
+    mode: 'book' | 'suggestions';
+    count: number;
+  } | null>(null);
 
   const selectedOnlineCount = project.selectedPhotoIds.filter(
     (id) => photosMap[id]?.status === 'online'
@@ -216,13 +390,27 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
       ? selectedOnlineCount
       : Object.values(photosMap).filter((p) => p.status === 'online').length;
 
-  const baseProposal = project.proposals[0] || null;
   const suggestions = useMemo(
     () => (project.suggestions || []).filter((s) => s.category !== 'blurred-background'),
     [project.suggestions]
   );
 
+  const isManuallyAddedSpread = (sp: BookSpread): boolean =>
+    Boolean(sp.sourceSuggestionId) || (Boolean(sp.manuallyEdited) && sp.items.length > 0);
+
   const manualSpreads = project.spreads.filter((sp) => sp.manuallyEdited || sp.locked);
+
+  const autoGeneratedNonEmptyCount = useMemo(
+    () =>
+      project.spreads.filter(
+        (sp) =>
+          !sp.sourceSuggestionId &&
+          !sp.manuallyEdited &&
+          !sp.locked &&
+          sp.items.length > 0
+      ).length,
+    [project.spreads]
+  );
 
   const filteredSuggestions = useMemo(() => {
     if (categoryFilter === 'all') return suggestions;
@@ -236,6 +424,59 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     }
     return counts;
   }, [suggestions]);
+
+  // Only track spreads the user manually added (selected suggestions or manually edited spreads in Step 3)
+  const manuallyAddedSpreads = useMemo(
+    () =>
+      project.spreads
+        .map((sp, idx) => ({ sp, idx }))
+        .filter(({ sp }) => isManuallyAddedSpread(sp)),
+    [project.spreads]
+  );
+
+  const selectedSuggestionIds = useMemo(
+    () =>
+      new Set(
+        manuallyAddedSpreads
+          .map(({ sp }) => sp.sourceSuggestionId)
+          .filter((id): id is string => Boolean(id))
+      ),
+    [manuallyAddedSpreads]
+  );
+
+  const photosFromManualSpreads = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ spreadId: string; sugId?: string; title: string; spreadIndex: number }>
+    >();
+    for (const { sp, idx } of manuallyAddedSpreads) {
+      const sugId = sp.sourceSuggestionId;
+      const title = sugId
+        ? suggestions.find((s) => s.id === sugId)?.title || sp.title || 'Selected suggestion'
+        : `${sp.title || `Spread ${idx + 1}`} (manually edited)`;
+      for (const it of sp.items) {
+        const list = map.get(it.photoId) || [];
+        if (!list.some((x) => x.spreadId === sp.id)) {
+          list.push({ spreadId: sp.id, sugId, title, spreadIndex: idx });
+        }
+        map.set(it.photoId, list);
+      }
+    }
+    return map;
+  }, [manuallyAddedSpreads, suggestions]);
+
+  const overlappingSuggestionCount = useMemo(() => {
+    let count = 0;
+    for (const sug of suggestions) {
+      const hasOverlap = sug.spread.items.some((it) =>
+        (photosFromManualSpreads.get(it.photoId) || []).some(
+          (src) => src.sugId !== sug.id
+        )
+      );
+      if (hasOverlap) count++;
+    }
+    return count;
+  }, [suggestions, photosFromManualSpreads]);
 
   const canApplySoloBlurredBg = (sug: LayoutSuggestion): boolean => {
     if (sug.spread.items.length !== 1) return false;
@@ -522,12 +763,13 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     return resolved;
   };
 
-  const cloneSpreadFresh = (sp: BookSpread, index: number): BookSpread => {
+  const cloneSpreadFresh = (sp: BookSpread, index: number, sourceSuggestionId?: string): BookSpread => {
     const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     return {
       ...sp,
       id: `sp_${uid}`,
       index,
+      sourceSuggestionId,
       items: sp.items.map((it, idx) => ({
         ...it,
         id: `it_${uid}_${idx}`,
@@ -559,14 +801,14 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
       spreads: finalSpreads,
     });
     setPendingApply(null);
-    setLastBuiltCount(finalSpreads.length);
+    setLastBuiltInfo({ mode: 'book', count: finalSpreads.length });
     if (navigateAfter) {
       onGoToStudio();
     }
   };
 
   const handleBuildBook = async () => {
-    setGenerating(true);
+    setGenerating('book');
     setError(null);
     try {
       const res = await onGenerateProposal('chronological', customNote.trim() || undefined);
@@ -579,27 +821,106 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
           ...res.project,
           spreads: generatedSpreads,
         });
-        setLastBuiltCount(generatedSpreads.length);
+        setLastBuiltInfo({ mode: 'book', count: generatedSpreads.length });
       }
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      setGenerating(false);
+      setGenerating(null);
     }
   };
 
-  const addSuggestionToBook = (sug: LayoutSuggestion) => {
-    const fresh = cloneSpreadFresh(resolveSuggestionSpread(sug), project.spreads.length);
-    const result = [...project.spreads];
-    const folderIdx = sug.anchorFolder
-      ? result.findIndex((sp) => sp.chapter === sug.anchorFolder)
-      : -1;
-    if (folderIdx >= 0) {
-      result.splice(folderIdx + 1, 0, fresh);
-    } else {
-      result.push(fresh);
+  const handleFindSuggestionsOnly = async () => {
+    setGenerating('suggestions');
+    setError(null);
+    try {
+      const res = await onGenerateProposal('chronological', customNote.trim() || undefined);
+      const keptSpreads = res.project.spreads
+        .filter((sp) => Boolean(sp.sourceSuggestionId) || Boolean(sp.manuallyEdited) || Boolean(sp.locked))
+        .map((sp, i) => ({ ...sp, index: i }));
+      onUpdateProject({
+        ...res.project,
+        spreads: keptSpreads,
+      });
+      setLastBuiltInfo({ mode: 'suggestions', count: res.suggestions.length });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setGenerating(null);
     }
-    const nextSpreads = result.map((s, i) => ({ ...s, index: i }));
+  };
+
+  const handleKeepOnlySelectedSuggestions = () => {
+    const kept = project.spreads
+      .filter((sp) => Boolean(sp.sourceSuggestionId) || Boolean(sp.manuallyEdited) || Boolean(sp.locked))
+      .map((sp, i) => ({ ...sp, index: i }));
+    onUpdateProject({
+      ...project,
+      spreads: kept,
+    });
+  };
+
+  const removeSuggestionFromBook = (sugId: string) => {
+    const nextSpreads = project.spreads
+      .filter((sp) => sp.sourceSuggestionId !== sugId)
+      .map((sp, i) => ({ ...sp, index: i }));
+    onUpdateProject({
+      ...project,
+      spreads: nextSpreads,
+    });
+    if (confirmDuplicateSugId === sugId) {
+      setConfirmDuplicateSugId(null);
+    }
+  };
+
+  const addSuggestionToBook = (sug: LayoutSuggestion, replaceConflicts = false) => {
+    const conflictingSpreadIds = new Set<string>();
+    for (const it of sug.spread.items) {
+      for (const src of photosFromManualSpreads.get(it.photoId) || []) {
+        if (src.sugId !== sug.id) {
+          conflictingSpreadIds.add(src.spreadId);
+        }
+      }
+    }
+
+    if (conflictingSpreadIds.size > 0 && !replaceConflicts && confirmDuplicateSugId !== sug.id) {
+      setConfirmDuplicateSugId(sug.id);
+      return;
+    }
+
+    const fresh = cloneSpreadFresh(resolveSuggestionSpread(sug), project.spreads.length, sug.id);
+
+    // Drop any unedited empty starter plates + any conflicting other manually-added spreads
+    let firstRemovedIdx: number | null = null;
+    const filtered: BookSpread[] = [];
+    for (const sp of project.spreads) {
+      const isEmptyStarter =
+        !sp.sourceSuggestionId && !sp.manuallyEdited && !sp.locked && sp.items.length === 0;
+      if (isEmptyStarter) continue;
+
+      if (conflictingSpreadIds.has(sp.id)) {
+        if (firstRemovedIdx === null) {
+          firstRemovedIdx = filtered.length;
+        }
+        continue;
+      }
+      filtered.push(sp);
+    }
+
+    if (firstRemovedIdx !== null) {
+      filtered.splice(Math.min(firstRemovedIdx, filtered.length), 0, fresh);
+    } else {
+      const folderIdx = sug.anchorFolder
+        ? filtered.findIndex((sp) => sp.chapter === sug.anchorFolder)
+        : -1;
+      if (folderIdx >= 0) {
+        filtered.splice(folderIdx + 1, 0, fresh);
+      } else {
+        filtered.push(fresh);
+      }
+    }
+
+    const nextSpreads = filtered.map((s, i) => ({ ...s, index: i }));
     const nextSelected = new Set(project.selectedPhotoIds);
     for (const it of fresh.items) {
       nextSelected.add(it.photoId);
@@ -609,6 +930,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
       selectedPhotoIds: Array.from(nextSelected),
       spreads: nextSpreads,
     });
+    setConfirmDuplicateSugId(null);
     setJustAddedId(sug.id);
     window.setTimeout(() => {
       setJustAddedId((curr) => (curr === sug.id ? null : curr));
@@ -664,15 +986,20 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 onChange={(e) => {
                   const found = FORMAT_PRESETS.find((p) => p.presetName === e.target.value);
                   if (found) {
-                    onUpdateProject({ ...project, format: { ...found } });
+                    const { group: _group, ...bookFormat } = found;
+                    onUpdateProject({ ...project, format: bookFormat });
                   }
                 }}
                 className="mt-1.5 w-full rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-sm text-[#111113] focus:border-[#2563EB] focus:outline-none"
               >
-                {FORMAT_PRESETS.map((p) => (
-                  <option key={p.presetName} value={p.presetName}>
-                    {p.presetName}
-                  </option>
+                {(['Portrait', 'Landscape', 'Square'] as const).map((groupName) => (
+                  <optgroup key={groupName} label={`${groupName} European Formats`}>
+                    {FORMAT_PRESETS.filter((p) => p.group === groupName).map((p) => (
+                      <option key={p.presetName} value={p.presetName}>
+                        {p.presetName}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
                 <option value="Custom">
                   Custom ({project.format.widthMm} × {project.format.heightMm} mm)
@@ -913,11 +1240,30 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                disabled={generating || effectiveCount === 0}
-                onClick={handleBuildBook}
-                className="flex items-center gap-2 rounded-md bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50 whitespace-nowrap shrink-0"
+                disabled={generating !== null || effectiveCount === 0}
+                onClick={handleFindSuggestionsOnly}
+                className="flex items-center gap-2 rounded-md bg-[#2563EB] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                {generating ? (
+                {generating === 'suggestions' ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Finding Suggestions...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    Find Suggestions Only
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={generating !== null || effectiveCount === 0}
+                onClick={handleBuildBook}
+                className="flex items-center gap-2 rounded-md border border-[#D4D4D8] bg-white px-4 py-2.5 text-sm font-medium text-[#111113] transition-colors hover:bg-[#F4F4F5] disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {generating === 'book' ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     Building Book &amp; Ideas...
@@ -925,12 +1271,12 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 ) : (
                   <>
                     <LayoutGrid className="h-4 w-4" />
-                    Build Book &amp; Find Suggestions
+                    Build Full Book &amp; Suggestions
                   </>
                 )}
               </button>
 
-              {(baseProposal || project.spreads.some((sp) => sp.items.length > 0)) && (
+              {project.spreads.some((sp) => sp.items.length > 0) && (
                 <button
                   type="button"
                   onClick={onGoToStudio}
@@ -943,10 +1289,18 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
             </div>
           </div>
 
-          {lastBuiltCount !== null && (
+          {lastBuiltInfo && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
               <span>
-                Your book has been updated with <strong>{lastBuiltCount}</strong> chronological spreads. Add any extra spreads from <strong>Best Suggestions</strong> below, or continue to Step 3.
+                {lastBuiltInfo.mode === 'suggestions' ? (
+                  <>
+                    Found <strong>{lastBuiltInfo.count}</strong> suggestions. Only the suggestions you add below will be included in your final book (<strong>{project.spreads.length}</strong> spread{project.spreads.length === 1 ? '' : 's'} selected).
+                  </>
+                ) : (
+                  <>
+                    Your book has been updated with <strong>{lastBuiltInfo.count}</strong> chronological spreads. Add any extra spreads from <strong>Best Suggestions</strong> below, or continue to Step 3.
+                  </>
+                )}
               </span>
               <button
                 type="button"
@@ -954,6 +1308,21 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
               >
                 Open Step 3: Edit Pages →
+              </button>
+            </div>
+          )}
+
+          {autoGeneratedNonEmptyCount > 0 && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-2.5 text-xs text-[#52525B]">
+              <span>
+                Your book currently includes <strong className="text-[#111113]">{autoGeneratedNonEmptyCount}</strong> auto-generated spread{autoGeneratedNonEmptyCount === 1 ? '' : 's'} alongside <strong className="text-[#111113]">{selectedSuggestionIds.size}</strong> selected suggestion{selectedSuggestionIds.size === 1 ? '' : 's'}.
+              </span>
+              <button
+                type="button"
+                onClick={handleKeepOnlySelectedSuggestions}
+                className="rounded border border-[#D4D4D8] bg-white px-2.5 py-1 font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+              >
+                Keep Only Selected Suggestions
               </button>
             </div>
           )}
@@ -977,6 +1346,15 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               <p className="text-xs text-[#52525B]">
                 Special spread ideas found in your photos (full-bleed pages, panoramas, color-matched page backgrounds, image-matched photo borders, pairings, and collages). Toggle <strong>Blurred Bg</strong> on or off per solo suggestion before clicking <strong>Add Spread to Book</strong>.
               </p>
+              {overlappingSuggestionCount > 0 && (
+                <div className="mt-2.5 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    <strong>{overlappingSuggestionCount}</strong>{' '}
+                    {overlappingSuggestionCount === 1 ? 'suggestion uses' : 'suggestions use'} a photo already selected in your manually added spreads. Choosing one will replace the other spread so each photo is only used once.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Category Filter Chips */}
@@ -1044,6 +1422,25 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
             <div className="space-y-6">
               {filteredSuggestions.map((sug) => {
                 const wasAdded = justAddedId === sug.id;
+                const alreadyInBookFromThisSug = selectedSuggestionIds.has(sug.id);
+                const seenCardPhotos = new Set<string>();
+                const manualConflicts: Array<{
+                  photoId: string;
+                  filename: string;
+                  sources: Array<{ spreadId: string; sugId?: string; title: string; spreadIndex: number }>;
+                }> = [];
+                for (const it of sug.spread.items) {
+                  if (seenCardPhotos.has(it.photoId)) continue;
+                  seenCardPhotos.add(it.photoId);
+                  const filename = photosMap[it.photoId]?.filename || it.photoId;
+                  const otherSources = (photosFromManualSpreads.get(it.photoId) || []).filter(
+                    (src) => src.sugId !== sug.id
+                  );
+                  if (otherSources.length > 0) {
+                    manualConflicts.push({ photoId: it.photoId, filename, sources: otherSources });
+                  }
+                }
+                const confirmingDup = confirmDuplicateSugId === sug.id;
                 const supportsBlur = canApplySoloBlurredBg(sug);
                 const blurOn = isSuggestionBlurOn(sug);
                 const supportsColoredBg = hasColoredPageBg(sug);
@@ -1086,7 +1483,11 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 return (
                   <div
                     key={sug.id}
-                    className="w-full rounded-lg border border-[#E4E4E7] bg-white p-6"
+                    className={`w-full rounded-lg border bg-white p-6 ${
+                      manualConflicts.length > 0
+                        ? 'border-amber-300'
+                        : 'border-[#E4E4E7]'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1094,11 +1495,36 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                           {CATEGORY_META[sug.category].label}
                         </span>
                         <span className="text-xs text-[#71717A]">{formatTag}</span>
+                        {alreadyInBookFromThisSug && (
+                          <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                            <Check className="h-3 w-3" />
+                            Selected in book
+                          </span>
+                        )}
                       </div>
                       <span className="font-mono text-xs font-medium text-[#2563EB] tabular-nums">
                         {sug.score}% match
                       </span>
                     </div>
+
+                    {manualConflicts.length > 0 && (
+                      <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        <div>
+                          <span className="font-semibold">
+                            Photo already selected in another spread:
+                          </span>{' '}
+                          {manualConflicts.map((c, idx) => (
+                            <span key={c.photoId}>
+                              <strong className="font-medium">{c.filename}</strong> (in{' '}
+                              {c.sources.map((s) => `"${s.title}"`).join(', ')})
+                              {idx < manualConflicts.length - 1 ? '; ' : ''}
+                            </span>
+                          ))}
+                          <span> — replacing will remove the other spread from your book.</span>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Full-Width Large Unsquished Spread Preview */}
                     <div className="mt-4 flex w-full items-center justify-center rounded-md border border-[#E4E4E7] bg-[#EFEFED] p-5 sm:p-8">
@@ -1293,27 +1719,71 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                             </span>
                           </label>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => addSuggestionToBook(sug)}
-                          className={`flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                            wasAdded
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-[#111113] text-white hover:bg-[#27272A]'
-                          }`}
-                        >
-                          {wasAdded ? (
-                            <>
+                        {confirmingDup ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDuplicateSugId(null)}
+                              className="rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addSuggestionToBook(sug, true)}
+                              className="flex items-center gap-1.5 rounded-md bg-amber-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-amber-700 whitespace-nowrap"
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              Confirm: Remove Other &amp; Use This
+                            </button>
+                          </div>
+                        ) : alreadyInBookFromThisSug ? (
+                          <div className="flex items-center gap-2">
+                            <span className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white whitespace-nowrap">
                               <Check className="h-3.5 w-3.5" />
-                              Added to Book
-                            </>
-                          ) : (
-                            <>
-                              <Plus className="h-3.5 w-3.5" />
-                              {isSpread ? 'Add Spread to Book' : 'Add Page to Book'}
-                            </>
-                          )}
-                        </button>
+                              Selected in Book
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeSuggestionFromBook(sug.id)}
+                              className="flex items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs font-medium text-[#52525B] hover:border-red-300 hover:bg-red-50 hover:text-red-700 whitespace-nowrap"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              Remove
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => addSuggestionToBook(sug)}
+                            className={`flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                              wasAdded
+                                ? 'bg-emerald-600 text-white'
+                                : manualConflicts.length > 0
+                                ? 'border border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                                : 'bg-[#111113] text-white hover:bg-[#27272A]'
+                            }`}
+                          >
+                            {wasAdded ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                Added to Book
+                              </>
+                            ) : manualConflicts.length > 0 ? (
+                              <>
+                                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                                {isSpread
+                                  ? 'Use This Spread Instead (Replaces Other)'
+                                  : 'Use This Page Instead (Replaces Other)'}
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="h-3.5 w-3.5" />
+                                {isSpread ? 'Add Spread to Book' : 'Add Page to Book'}
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

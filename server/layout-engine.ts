@@ -306,8 +306,148 @@ function sanitizeSpreadsNoBlankFacingPages(spreads: BookSpread[]): BookSpread[] 
   });
 }
 
+function buildSpreadItemsForCustomGroup(
+  groupPhotos: LibraryPhoto[],
+  project: BookProject,
+  spreadWMm: number,
+  heightMm: number
+): SpreadPhotoItem[] {
+  const count = groupPhotos.length;
+  if (count === 0) return [];
+
+  if (count === 1) {
+    const p = groupPhotos[0];
+    if (project.designGuidance.allowFullBleed) {
+      return [makeItem(p, project, 0, 0, 100, 100, true, 1, 'spread')];
+    }
+    const r = fitRectInBox(p, project, 10, 10, 80, 80, spreadWMm, heightMm, 'center');
+    return [makeItem(p, project, r.x, r.y, r.w, r.h, false, 1)];
+  }
+
+  if (count === 2) {
+    const [p1, p2] = groupPhotos;
+    const r1 = fitRectInBox(p1, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(p2, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+    return [
+      makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+      makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+    ];
+  }
+
+  if (count <= 5) {
+    const boxes =
+      count === 3
+        ? [
+            { x: 4, y: 8, w: 44.5, h: 84 },
+            { x: 51.5, y: 8, w: 44.5, h: 41 },
+            { x: 51.5, y: 51, w: 44.5, h: 41 },
+          ]
+        : count === 4
+        ? [
+            { x: 4, y: 8, w: 21.5, h: 41 },
+            { x: 27, y: 8, w: 21.5, h: 41 },
+            { x: 4, y: 51, w: 44.5, h: 41 },
+            { x: 51.5, y: 8, w: 44.5, h: 84 },
+          ]
+        : [
+            { x: 4, y: 8, w: 21.5, h: 41 },
+            { x: 27, y: 8, w: 21.5, h: 41 },
+            { x: 4, y: 51, w: 44.5, h: 41 },
+            { x: 51.5, y: 8, w: 44.5, h: 41 },
+            { x: 51.5, y: 51, w: 44.5, h: 41 },
+          ];
+    return groupPhotos.map((ph, idx) => {
+      const b = boxes[idx] || boxes[boxes.length - 1];
+      const r = fitRectInBox(ph, project, b.x, b.y, b.w, b.h, spreadWMm, heightMm, 'center');
+      return makeItem(ph, project, r.x, r.y, r.w, r.h, false, idx + 1);
+    });
+  }
+
+  // 6+ photos: clean balanced left-page & right-page grids with zero overlap
+  const leftCount = Math.ceil(count / 2);
+  const leftPhotos = groupPhotos.slice(0, leftCount);
+  const rightPhotos = groupPhotos.slice(leftCount);
+
+  const layoutSide = (
+    sidePhotos: LibraryPhoto[],
+    xStart: number,
+    sideWidth: number,
+    zOffset: number
+  ): SpreadPhotoItem[] => {
+    const n = sidePhotos.length;
+    if (n === 0) return [];
+    const cols = n <= 2 ? 1 : n <= 6 ? 2 : 3;
+    const rows = Math.ceil(n / cols);
+    const padY = 6;
+    const gapX = 1.4;
+    const gapY = 2.0;
+    const cellW = (sideWidth - gapX * (cols - 1)) / cols;
+    const cellH = (100 - padY * 2 - gapY * (rows - 1)) / rows;
+    return sidePhotos.map((ph, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const bx = xStart + col * (cellW + gapX);
+      const by = padY + row * (cellH + gapY);
+      const r = fitRectInBox(ph, project, bx, by, cellW, cellH, spreadWMm, heightMm, 'center');
+      return makeItem(ph, project, r.x, r.y, r.w, r.h, false, zOffset + idx + 1);
+    });
+  };
+
+  return [
+    ...layoutSide(leftPhotos, 3.5, 44.5, 0),
+    ...layoutSide(rightPhotos, 52, 44.5, leftPhotos.length),
+  ];
+}
+
+function resolveValidSpreadGroups(
+  project: BookProject,
+  photos: LibraryPhoto[]
+): Array<{
+  id: string;
+  name: string;
+  photos: LibraryPhoto[];
+  anchorFolder: string;
+  anchorTimestamp: string;
+}> {
+  const byId = new Map(photos.map((p) => [p.id, p]));
+  const claimed = new Set<string>();
+  const resolved: Array<{
+    id: string;
+    name: string;
+    photos: LibraryPhoto[];
+    anchorFolder: string;
+    anchorTimestamp: string;
+  }> = [];
+
+  (project.spreadGroups || []).forEach((sg, idx) => {
+    const groupPhotos: LibraryPhoto[] = [];
+    for (const pid of sg.photoIds) {
+      if (claimed.has(pid)) continue;
+      const ph = byId.get(pid);
+      if (ph) {
+        claimed.add(pid);
+        groupPhotos.push(ph);
+      }
+    }
+    if (groupPhotos.length === 0) return;
+    const chronoSorted = [...groupPhotos].sort((a, b) =>
+      a.sortTimestamp.localeCompare(b.sortTimestamp)
+    );
+    resolved.push({
+      id: sg.id,
+      name: sg.name?.trim() || `Spread Group ${idx + 1}`,
+      photos: groupPhotos,
+      anchorFolder: chronoSorted[0].folderPath || 'Library Root',
+      anchorTimestamp: chronoSorted[0].sortTimestamp,
+    });
+  });
+
+  return resolved;
+}
+
 /**
  * Primary book layout generator: strictly chronological while keeping folders separated.
+ * - Custom "SpreadGroups" get their own dedicated 2-page spread with no other photos.
  * - "Spreads" (hero priority) get full 2-page double spreads.
  * - "Favourite" photos always receive their own dedicated solo page paired with a companion on the facing page (never leaving an empty page).
  */
@@ -328,6 +468,13 @@ export function generateChronologicalFolderBook(
     return true;
   });
 
+  const resolvedSpreadGroups = resolveValidSpreadGroups(project, uniquePhotos);
+  const groupedPhotoIds = new Set<string>();
+  for (const rg of resolvedSpreadGroups) {
+    for (const ph of rg.photos) groupedPhotoIds.add(ph.id);
+  }
+  const emittedGroupIds = new Set<string>();
+
   const groups = groupByFolderChronological(uniquePhotos);
   const { widthMm, heightMm } = project.format;
   const spreadWMm = widthMm * 2;
@@ -341,9 +488,41 @@ export function generateChronologicalFolderBook(
 
   const spreads: BookSpread[] = [];
 
+  const emitSpreadGroup = (rg: (typeof resolvedSpreadGroups)[number]) => {
+    if (emittedGroupIds.has(rg.id)) return;
+    emittedGroupIds.add(rg.id);
+    spreads.push({
+      id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+      index: spreads.length,
+      kind: 'spread',
+      title: `${rg.name} (${rg.photos.length} ${rg.photos.length === 1 ? 'photo' : 'photos'})`,
+      chapter: rg.anchorFolder,
+      editorialRationale: `Custom photo group (${rg.photos.map((p) => p.filename).join(', ')}) kept together on one spread with no other photos.`,
+      items: buildSpreadItemsForCustomGroup(rg.photos, project, spreadWMm, heightMm),
+    });
+  };
+
   groups.forEach((group, groupIdx) => {
-    const list = group.items;
+    const folderGroups = resolvedSpreadGroups.filter((rg) => rg.anchorFolder === group.folder);
+    const list = group.items.filter((p) => !groupedPhotoIds.has(p.id));
     let cursor = 0;
+
+    // Emit custom spread groups whose anchor starts before remaining photos in this folder
+    const flushGroupsBefore = (tsLimit: string | null) => {
+      for (const rg of folderGroups) {
+        if (emittedGroupIds.has(rg.id)) continue;
+        if (tsLimit === null || rg.anchorTimestamp.localeCompare(tsLimit) <= 0) {
+          emitSpreadGroup(rg);
+        }
+      }
+    };
+
+    if (list.length === 0) {
+      flushGroupsBefore(null);
+      return;
+    }
+
+    flushGroupsBefore(list[0].sortTimestamp);
 
     // Opening plate of the very first folder starts alone ONLY if explicitly Fav/Spread or 1-photo folder
     if (groupIdx === 0 && list.length > 0) {
@@ -658,8 +837,17 @@ export function generateChronologicalFolderBook(
         items,
       });
       localStep++;
+      if (cursor < list.length) {
+        flushGroupsBefore(list[cursor].sortTimestamp);
+      }
     }
+
+    flushGroupsBefore(null);
   });
+
+  for (const rg of resolvedSpreadGroups) {
+    emitSpreadGroup(rg);
+  }
 
   return sanitizeSpreadsNoBlankFacingPages(spreads);
 }
@@ -670,10 +858,9 @@ export function generateChronologicalFolderBook(
  */
 export function generateCuratedSuggestions(
   project: BookProject,
-  photos: LibraryPhoto[]
+  allInputPhotos: LibraryPhoto[]
 ): LayoutSuggestion[] {
-  if (photos.length === 0) return [];
-  const groups = groupByFolderChronological(photos);
+  if (allInputPhotos.length === 0) return [];
   const { widthMm, heightMm } = project.format;
   const spreadWMm = widthMm * 2;
   const candidates: LayoutSuggestion[] = [];
@@ -682,6 +869,35 @@ export function generateCuratedSuggestions(
     const fixed = sanitizeSpreadsNoBlankFacingPages([s.spread])[0];
     candidates.push({ ...s, spread: fixed });
   };
+
+  // 0. Custom Spread Groups selected by the user in the Photos tab (never mixed with other photos)
+  const resolvedSpreadGroups = resolveValidSpreadGroups(project, allInputPhotos);
+  const groupedPhotoIds = new Set<string>();
+  for (const rg of resolvedSpreadGroups) {
+    for (const ph of rg.photos) groupedPhotoIds.add(ph.id);
+    addCandidate({
+      id: `sug_group_${rg.id}`,
+      category: 'double-page-spread',
+      title: `${rg.name} · ${rg.photos.length} ${rg.photos.length === 1 ? 'Photo' : 'Photos'}`,
+      reason: `Your grouped selection (${rg.photos.map((p) => p.filename).join(', ')}) arranged together on its own spread with no other photos.`,
+      score: 100,
+      anchorFolder: rg.anchorFolder,
+      anchorTimestamp: rg.anchorTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: rg.name,
+        chapter: rg.anchorFolder,
+        editorialRationale: 'User-selected Spread Group containing exclusively the grouped photographs.',
+        items: buildSpreadItemsForCustomGroup(rg.photos, project, spreadWMm, heightMm),
+      },
+    });
+  }
+
+  // Keep grouped photos strictly isolated so automatic suggestions never mix them with other photos
+  const photos = allInputPhotos.filter((p) => !groupedPhotoIds.has(p.id));
+  const groups = groupByFolderChronological(photos);
 
   // 1a. Full-Bleed Double Pages (panoramic or Spreads-marked photos filling both pages edge-to-edge)
   const usedDoubleBleedIds = new Set<string>();

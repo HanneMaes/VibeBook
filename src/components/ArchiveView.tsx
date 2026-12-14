@@ -8,6 +8,7 @@ import {
   Copy,
   Crop,
   FolderPlus,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -25,11 +26,13 @@ import type {
   LibraryDatabase,
   LibraryPhoto,
   PhotoPriority,
+  SpreadGroup,
 } from '../types/studio';
 
 interface ArchiveViewProps {
   library: LibraryDatabase;
   project: BookProject | null;
+  onUpdateProject: (updated: BookProject) => void;
   onOpenFolderBrowser: () => void;
   onRescanRoot: (rootId: string) => Promise<void>;
   onRemoveRoot: (rootId: string) => Promise<void>;
@@ -45,12 +48,13 @@ interface ArchiveViewProps {
   onGoToNextStep: () => void;
 }
 
-type FilterMode = 'all' | 'favourites' | 'heroes' | 'in-book' | 'unresolved';
+type FilterMode = 'all' | 'favourites' | 'heroes' | 'grouped' | 'in-book' | 'unresolved';
 type SortMode = 'folder-chrono' | 'chrono' | 'luminance' | 'aspect';
 
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
   library,
   project,
+  onUpdateProject,
   onOpenFolderBrowser,
   onRescanRoot,
   onRemoveRoot,
@@ -70,6 +74,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [rescanningId, setRescanningId] = useState<string | null>(null);
   const [rotatingMap, setRotatingMap] = useState<Record<string, boolean>>({});
+  const [selectedForGroupIds, setSelectedForGroupIds] = useState<string[]>([]);
+  const [lastCheckedId, setLastCheckedId] = useState<string | null>(null);
+  const [batchRotating, setBatchRotating] = useState(false);
   const [showExif, setShowExif] = useState(false);
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
   const [scanningDuplicates, setScanningDuplicates] = useState(false);
@@ -146,6 +153,28 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     [project?.selectedPhotoIds]
   );
 
+  const spreadGroups = useMemo(
+    () => project?.spreadGroups ?? [],
+    [project?.spreadGroups]
+  );
+
+  const photoToSpreadGroupMap = useMemo(() => {
+    const map = new Map<string, { group: SpreadGroup; index: number }>();
+    spreadGroups.forEach((group, idx) => {
+      for (const pid of group.photoIds) {
+        if (!map.has(pid)) {
+          map.set(pid, { group, index: idx });
+        }
+      }
+    });
+    return map;
+  }, [spreadGroups]);
+
+  const selectedForGroupSet = useMemo(
+    () => new Set(selectedForGroupIds),
+    [selectedForGroupIds]
+  );
+
   const extraDuplicateIdsInBook = useMemo(() => {
     const ids: string[] = [];
     const seen = new Set<string>();
@@ -168,6 +197,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       if (selectedFolder !== 'all' && folderKey !== selectedFolder) return false;
       if (filterMode === 'favourites' && !p.favourite) return false;
       if (filterMode === 'heroes' && p.priority !== 'hero') return false;
+      if (filterMode === 'grouped' && !photoToSpreadGroupMap.has(p.id)) return false;
       if (filterMode === 'in-book' && !selectedBookSet.has(p.id)) return false;
       if (filterMode === 'unresolved' && p.status === 'online') return false;
       if (q) {
@@ -201,7 +231,140 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     });
 
     return list;
-  }, [allPhotos, selectedRootId, selectedFolder, filterMode, sortMode, searchQuery, selectedBookSet]);
+  }, [
+    allPhotos,
+    selectedRootId,
+    selectedFolder,
+    filterMode,
+    sortMode,
+    searchQuery,
+    selectedBookSet,
+    photoToSpreadGroupMap,
+  ]);
+
+  const toggleSelectForGroup = useCallback(
+    (photoId: string, shiftKey: boolean) => {
+      setSelectedForGroupIds((prev) => {
+        if (shiftKey && lastCheckedId && lastCheckedId !== photoId) {
+          const idxA = filteredPhotos.findIndex((p) => p.id === lastCheckedId);
+          const idxB = filteredPhotos.findIndex((p) => p.id === photoId);
+          if (idxA >= 0 && idxB >= 0) {
+            const start = Math.min(idxA, idxB);
+            const end = Math.max(idxA, idxB);
+            const nextSet = new Set(prev);
+            for (let i = start; i <= end; i++) {
+              if (filteredPhotos[i].status === 'online') {
+                nextSet.add(filteredPhotos[i].id);
+              }
+            }
+            return Array.from(nextSet);
+          }
+        }
+        return prev.includes(photoId)
+          ? prev.filter((id) => id !== photoId)
+          : [...prev, photoId];
+      });
+      setLastCheckedId(photoId);
+    },
+    [filteredPhotos, lastCheckedId]
+  );
+
+  const createSpreadGroupFromSelection = useCallback(() => {
+    if (!project || selectedForGroupIds.length === 0) return;
+    const pickedIds = Array.from(new Set(selectedForGroupIds));
+    const pickedSet = new Set(pickedIds);
+    const cleanedExisting = (project.spreadGroups || [])
+      .map((g) => ({
+        ...g,
+        photoIds: g.photoIds.filter((id) => !pickedSet.has(id)),
+      }))
+      .filter((g) => g.photoIds.length > 0);
+
+    const newGroup: SpreadGroup = {
+      id: `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name: `Spread Group ${cleanedExisting.length + 1}`,
+      photoIds: pickedIds,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextSelected = Array.from(new Set([...project.selectedPhotoIds, ...pickedIds]));
+    onUpdateProject({
+      ...project,
+      selectedPhotoIds: nextSelected,
+      spreadGroups: [...cleanedExisting, newGroup],
+    });
+    setSelectedForGroupIds([]);
+    setLastCheckedId(null);
+  }, [project, selectedForGroupIds, onUpdateProject]);
+
+  const addPhotoToSpreadGroup = useCallback(
+    (photoId: string, groupId: string) => {
+      if (!project) return;
+      const nextGroups = (project.spreadGroups || [])
+        .map((g) => {
+          const without = g.photoIds.filter((id) => id !== photoId);
+          if (g.id === groupId) {
+            return { ...g, photoIds: [...without, photoId] };
+          }
+          return { ...g, photoIds: without };
+        })
+        .filter((g) => g.photoIds.length > 0);
+      const nextSelected = project.selectedPhotoIds.includes(photoId)
+        ? project.selectedPhotoIds
+        : [...project.selectedPhotoIds, photoId];
+      onUpdateProject({
+        ...project,
+        selectedPhotoIds: nextSelected,
+        spreadGroups: nextGroups,
+      });
+    },
+    [project, onUpdateProject]
+  );
+
+  const removePhotoFromSpreadGroup = useCallback(
+    (photoId: string) => {
+      if (!project) return;
+      const nextGroups = (project.spreadGroups || [])
+        .map((g) => ({
+          ...g,
+          photoIds: g.photoIds.filter((id) => id !== photoId),
+        }))
+        .filter((g) => g.photoIds.length > 0);
+      onUpdateProject({
+        ...project,
+        spreadGroups: nextGroups,
+      });
+    },
+    [project, onUpdateProject]
+  );
+
+  const deleteSpreadGroup = useCallback(
+    (groupId: string) => {
+      if (!project) return;
+      onUpdateProject({
+        ...project,
+        spreadGroups: (project.spreadGroups || []).filter((g) => g.id !== groupId),
+      });
+    },
+    [project, onUpdateProject]
+  );
+
+  const handleBatchRotate = useCallback(
+    async (direction: 'left' | 'right') => {
+      if (batchRotating || selectedForGroupIds.length === 0) return;
+      setBatchRotating(true);
+      try {
+        for (const id of selectedForGroupIds) {
+          if (library.photos[id]?.status === 'online') {
+            await handleRotate(id, direction);
+          }
+        }
+      } finally {
+        setBatchRotating(false);
+      }
+    },
+    [batchRotating, selectedForGroupIds, library.photos, handleRotate]
+  );
 
   const inspectedPhoto = inspectedId ? library.photos[inspectedId] ?? null : null;
 
@@ -369,10 +532,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] bg-[#FAFAFA] px-6 py-3">
           <div>
             <div className="text-xs font-semibold text-[#111113]">
-              Step 1 · Choose &amp; Mark Photos
+              Step 1 · Choose, Rotate &amp; Group Photos
             </div>
             <p className="text-[11px] text-[#52525B]">
-              All photos are included by default. Hover any photo to mark <span className="font-medium text-[#111113]">Spread</span> (2 pages), <span className="font-medium text-[#111113]">Star</span> (1 solo page), or remove it from the book.
+              Check multiple photos to <span className="font-medium text-[#111113]">Group on Own Spread</span> (kept together without other photos), use <span className="font-medium text-[#111113]">-90° / +90°</span> to fix sideways photos, or mark <span className="font-medium text-[#111113]">Spread</span> / <span className="font-medium text-[#111113]">Star</span>.
             </p>
           </div>
           <button
@@ -393,6 +556,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 ['all', 'All'],
                 ['favourites', 'Favourites'],
                 ['heroes', 'Spreads'],
+                ['grouped', `Grouped (${photoToSpreadGroupMap.size})`],
                 ['in-book', `In Book (${selectedBookSet.size})`],
               ] as Array<[FilterMode, string]>
             ).map(([mode, label]) => (
@@ -488,6 +652,120 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           </div>
         </div>
 
+        {/* Selection Action Bar (Group on Spread & Batch Rotate) */}
+        {selectedForGroupIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-200 bg-blue-50 px-6 py-2.5">
+            <div className="flex items-center gap-3 text-xs text-[#111113]">
+              <span className="font-semibold tabular-nums">
+                {selectedForGroupIds.length}{' '}
+                {selectedForGroupIds.length === 1 ? 'photo' : 'photos'} selected
+              </span>
+              <span className="text-[#52525B] hidden sm:inline">
+                (Tip: Shift-click to select a range)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedForGroupIds([]);
+                  setLastCheckedId(null);
+                }}
+                className="text-xs font-medium text-[#52525B] underline hover:text-[#111113]"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={batchRotating}
+                onClick={() => void handleBatchRotate('left')}
+                className="flex items-center gap-1.5 rounded-md border border-[#D4D4D8] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] disabled:opacity-50 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Rotate Selected -90°
+              </button>
+              <button
+                type="button"
+                disabled={batchRotating}
+                onClick={() => void handleBatchRotate('right')}
+                className="flex items-center gap-1.5 rounded-md border border-[#D4D4D8] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] disabled:opacity-50 whitespace-nowrap"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                Rotate Selected +90°
+              </button>
+              {project && (
+                <button
+                  type="button"
+                  onClick={createSpreadGroupFromSelection}
+                  className="flex items-center gap-1.5 rounded-md bg-[#2563EB] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Group on Own Spread ({selectedForGroupIds.length})
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Active Spread Groups Summary Bar */}
+        {project && spreadGroups.length > 0 && (
+          <div className="border-b border-[#E4E4E7] bg-[#FAFAFA] px-6 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#111113]">
+                <Layers className="h-3.5 w-3.5 text-[#2563EB]" />
+                Dedicated Spread Groups ({spreadGroups.length})
+              </span>
+              <span className="text-[11px] text-[#52525B]">
+                Each group stays together on its own spread in Step 2 with no other photos.
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {spreadGroups.map((grp, gIdx) => (
+                <div
+                  key={grp.id}
+                  className="flex items-center gap-2 rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1.5"
+                >
+                  <span className="text-xs font-semibold text-[#111113] whitespace-nowrap">
+                    {grp.name || `Group ${gIdx + 1}`}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {grp.photoIds.map((pid) => {
+                      const ph = library.photos[pid];
+                      if (!ph) return null;
+                      return (
+                        <div key={pid} className="group/thumb relative h-7 w-7 overflow-hidden rounded-xs border border-[#E4E4E7] bg-[#F4F4F5]">
+                          <img
+                            src={getThumbUrl(ph)}
+                            alt={ph.filename}
+                            title={ph.filename}
+                            className="h-full w-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            title={`Remove ${ph.filename} from group`}
+                            onClick={() => removePhotoFromSpreadGroup(pid)}
+                            className="absolute inset-0 hidden items-center justify-center bg-black/60 text-white group-hover/thumb:flex"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    title="Ungroup these photos"
+                    onClick={() => deleteSpreadGroup(grp.id)}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#52525B] hover:bg-red-50 hover:text-red-700"
+                  >
+                    Ungroup
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Contact Sheet Grid */}
         <div className="flex-1 overflow-y-auto p-8">
           {filteredPhotos.length === 0 ? (
@@ -499,13 +777,19 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               {filteredPhotos.map((photo) => {
                 const inBook = selectedBookSet.has(photo.id);
                 const isInspected = inspectedPhoto?.id === photo.id;
+                const isChecked = selectedForGroupSet.has(photo.id);
+                const groupInfo = photoToSpreadGroupMap.get(photo.id);
                 return (
                   <div
                     key={photo.id}
                     onClick={() => setInspectedId(isInspected ? null : photo.id)}
                     className={`group cursor-pointer rounded-md bg-white p-3 transition-colors ${
-                      isInspected
+                      isChecked
+                        ? 'ring-2 ring-[#2563EB]'
+                        : isInspected
                         ? 'ring-1 ring-[#2563EB]'
+                        : groupInfo
+                        ? 'ring-1 ring-[#2563EB]/40'
                         : 'hover:bg-white/90'
                     }`}
                   >
@@ -528,7 +812,45 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             : 'Missing on Disk'}
                         </div>
                       )}
-                      {/* Top Action Overlays — Spread, Star (Fav), Add/Include */}
+
+                      {/* Top-Left Checkbox & Spread Group Badge */}
+                      {photo.status === 'online' && (
+                        <div
+                          className="absolute left-2 top-2 flex items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            title={
+                              isChecked
+                                ? 'Deselect photo'
+                                : 'Select photo (to group on own spread or batch rotate)'
+                            }
+                            aria-label={`Select ${photo.filename}`}
+                            onClick={(e) => toggleSelectForGroup(photo.id, e.shiftKey)}
+                            className={`flex h-6 w-6 items-center justify-center rounded border shadow-xs transition-all ${
+                              isChecked
+                                ? 'border-[#2563EB] bg-[#2563EB] text-white opacity-100'
+                                : selectedForGroupIds.length > 0
+                                ? 'border-[#111113]/40 bg-white/95 text-transparent hover:border-[#2563EB] opacity-100'
+                                : 'border-[#111113]/30 bg-white/90 text-transparent opacity-80 sm:opacity-65 group-hover:opacity-100 hover:border-[#2563EB]'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          {groupInfo && (
+                            <span
+                              title={`Grouped on dedicated spread: ${groupInfo.group.name || `Group ${groupInfo.index + 1}`}`}
+                              className="inline-flex items-center gap-1 rounded bg-[#111113]/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                            >
+                              <Layers className="h-2.5 w-2.5 text-blue-300" />
+                              Group {groupInfo.index + 1}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Top-Right Action Overlays — Spread, Star (Fav), Add/Include */}
                       <div
                         className={`absolute right-2 top-2 flex items-center gap-1 transition-opacity ${
                           photo.priority !== 'standard' || !inBook
@@ -600,38 +922,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           </button>
                         )}
                       </div>
-
-                      {/* Bottom-Right Rotation Controls (Turn Left / Right 90°) */}
-                      {photo.status === 'online' && (
-                        <div
-                          className="absolute bottom-2 right-2 flex items-center gap-1 opacity-85 sm:opacity-70 group-hover:opacity-100 transition-opacity"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            disabled={Boolean(rotatingMap[photo.id])}
-                            title="Turn left 90°"
-                            aria-label={`Turn ${photo.filename} left 90 degrees`}
-                            onClick={() => void handleRotate(photo.id, 'left')}
-                            className="rounded bg-white/95 p-1.5 text-[#111113] shadow-xs transition-colors hover:bg-[#111113] hover:text-white disabled:opacity-50"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(rotatingMap[photo.id])}
-                            title="Turn right 90°"
-                            aria-label={`Turn ${photo.filename} right 90 degrees`}
-                            onClick={() => void handleRotate(photo.id, 'right')}
-                            className="rounded bg-white/95 p-1.5 text-[#111113] shadow-xs transition-colors hover:bg-[#111113] hover:text-white disabled:opacity-50"
-                          >
-                            <RotateCw className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
                     </div>
 
-                    {/* Clean Unboxed Metadata */}
+                    {/* Clean Unboxed Metadata + Always-Visible 90° Rotation Controls */}
                     <div className="mt-2.5 flex items-baseline justify-between gap-2">
                       <div className="truncate text-xs font-medium text-[#111113]">
                         {photo.filename}
@@ -646,19 +939,51 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         ))}
                       </div>
                     </div>
-                    <div className="mt-1 flex items-center gap-1.5 truncate text-[11px] text-[#52525B] tabular-nums">
-                      <span className="truncate">{photo.folderPath || 'root'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {photo.width}×{photo.height}
-                      </span>
-                      {photo.priority !== 'standard' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-medium text-[#2563EB]">
-                            {photo.priority === 'hero' ? 'Spreads' : 'Favourite'}
-                          </span>
-                        </>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5 truncate text-[11px] text-[#52525B] tabular-nums">
+                        <span className="truncate">{photo.folderPath || 'root'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="shrink-0">
+                          {photo.width}×{photo.height}
+                        </span>
+                        {photo.priority !== 'standard' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-[#2563EB] shrink-0">
+                              {photo.priority === 'hero' ? 'Spreads' : 'Favourite'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      {photo.status === 'online' && (
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            disabled={Boolean(rotatingMap[photo.id])}
+                            title="Rotate 90° counter-clockwise"
+                            aria-label={`Turn ${photo.filename} left 90 degrees`}
+                            onClick={() => void handleRotate(photo.id, 'left')}
+                            className="flex items-center gap-0.5 rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 text-[10px] font-medium text-[#111113] transition-colors hover:border-[#111113] hover:bg-[#111113] hover:text-white disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>90°</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(rotatingMap[photo.id])}
+                            title="Rotate 90° clockwise"
+                            aria-label={`Turn ${photo.filename} right 90 degrees`}
+                            onClick={() => void handleRotate(photo.id, 'right')}
+                            className="flex items-center gap-0.5 rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 text-[10px] font-medium text-[#111113] transition-colors hover:border-[#111113] hover:bg-[#111113] hover:text-white disabled:opacity-50"
+                          >
+                            <RotateCw className="h-3 w-3" />
+                            <span>90°</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -779,6 +1104,58 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <Crop className="h-3.5 w-3.5" />
                   Crop
                 </button>
+              </div>
+            )}
+
+            {project && inspectedPhoto.status === 'online' && (
+              <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-[#111113]">
+                    <Layers className="h-3.5 w-3.5 text-[#2563EB]" />
+                    Spread Group
+                  </span>
+                  {photoToSpreadGroupMap.has(inspectedPhoto.id) && (
+                    <button
+                      type="button"
+                      onClick={() => removePhotoFromSpreadGroup(inspectedPhoto.id)}
+                      className="text-[11px] font-medium text-red-700 hover:underline"
+                    >
+                      Remove from Group
+                    </button>
+                  )}
+                </div>
+                {photoToSpreadGroupMap.has(inspectedPhoto.id) ? (
+                  <p className="mt-1 text-[11px] text-[#52525B]">
+                    Grouped in{' '}
+                    <strong className="text-[#111113]">
+                      {photoToSpreadGroupMap.get(inspectedPhoto.id)!.group.name ||
+                        `Group ${photoToSpreadGroupMap.get(inspectedPhoto.id)!.index + 1}`}
+                    </strong>{' '}
+                    ({photoToSpreadGroupMap.get(inspectedPhoto.id)!.group.photoIds.length} photos on own spread).
+                  </p>
+                ) : (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {spreadGroups.map((g, gIdx) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => addPhotoToSpreadGroup(inspectedPhoto.id, g.id)}
+                        className="rounded border border-[#D4D4D8] bg-white px-2 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                      >
+                        + {g.name || `Group ${gIdx + 1}`}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => toggleSelectForGroup(inspectedPhoto.id, false)}
+                      className="rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-[#2563EB] hover:bg-blue-100"
+                    >
+                      {selectedForGroupSet.has(inspectedPhoto.id)
+                        ? 'Selected for New Group'
+                        : 'Select for Group'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

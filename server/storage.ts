@@ -17,7 +17,33 @@ export function getDownloadsDir(): string {
   if (process.env.VIBEBOOK_DOWNLOADS_DIR?.trim()) {
     return path.resolve(process.env.VIBEBOOK_DOWNLOADS_DIR.trim());
   }
-  return path.join(os.homedir(), 'Downloads');
+  if (process.env.XDG_DOWNLOAD_DIR?.trim()) {
+    return path.resolve(process.env.XDG_DOWNLOAD_DIR.trim());
+  }
+
+  const home = os.homedir();
+  const userDirsFile = path.join(home, '.config', 'user-dirs.dirs');
+  try {
+    if (fs.existsSync(userDirsFile)) {
+      const content = fs.readFileSync(userDirsFile, 'utf8');
+      const match = content.match(/^\s*XDG_DOWNLOAD_DIR\s*=\s*"?([^"\r\n]+)"?/m);
+      if (match && match[1]) {
+        const expanded = match[1].replace(/^\$HOME\b/, home).replace(/^~\b/, home).trim();
+        if (expanded) {
+          return path.resolve(expanded);
+        }
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  const downloadsCandidate = path.join(home, 'Downloads');
+  const singularCandidate = path.join(home, 'Download');
+  if (!fs.existsSync(downloadsCandidate) && fs.existsSync(singularCandidate)) {
+    return singularCandidate;
+  }
+  return downloadsCandidate;
 }
 
 function slugifyTitle(title: string): string {

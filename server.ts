@@ -407,6 +407,18 @@ async function startServer(): Promise<void> {
     res.json(repaired > 0 ? { project: activated.project, library: loadLibrary() } : activated);
   });
 
+  app.get('/api/projects/:id/download', (req, res) => {
+    const project = loadProject(req.params.id);
+    if (!project || !project.autosavePath || !fs.existsSync(project.autosavePath)) {
+      res.status(404).json({ error: 'Project save file not found.' });
+      return;
+    }
+    const fileName = path.basename(project.autosavePath);
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.sendFile(path.resolve(project.autosavePath));
+  });
+
   app.get('/api/projects/:id', (req, res) => {
     const project = loadProject(req.params.id);
     if (!project) {

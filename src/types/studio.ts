@@ -215,6 +215,7 @@ export interface BookSpread {
   editorialRationale?: string;
   manuallyEdited?: boolean;
   locked?: boolean;
+  sourceSuggestionId?: string;
   leftPageOverrides?: PageDesignOverride;
   rightPageOverrides?: PageDesignOverride;
   spreadOverrides?: PageDesignOverride;
@@ -257,6 +258,13 @@ export interface LayoutProposal {
   spreads: BookSpread[];
 }
 
+export interface SpreadGroup {
+  id: string;
+  name?: string;
+  photoIds: string[];
+  createdAt: string;
+}
+
 export interface BookProject {
   id: string;
   title: string;
@@ -266,6 +274,7 @@ export interface BookProject {
   updatedAt: string;
   autosavePath?: string;
   selectedPhotoIds: string[];
+  spreadGroups?: SpreadGroup[];
   photoOverrides: Record<string, ProjectPhotoOverride>;
   format: BookFormat;
   designGuidance: DesignGuidance;

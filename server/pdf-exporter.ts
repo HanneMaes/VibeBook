@@ -67,6 +67,8 @@ export function validateProjectForPrint(
     });
   }
 
+  const photoUsageMap = new Map<string, Array<{ spreadIndex: number; pageNumber: number }>>();
+
   project.spreads.forEach((spread, sIdx) => {
     const isDouble = spread.kind === 'spread';
     const spreadWidthMm = isDouble ? widthMm * 2 : widthMm;
@@ -75,6 +77,9 @@ export function validateProjectForPrint(
     totalPages += pagesInSpread;
 
     spread.items.forEach((item) => {
+      const locs = photoUsageMap.get(item.photoId) || [];
+      locs.push({ spreadIndex: sIdx, pageNumber: startPageNum });
+      photoUsageMap.set(item.photoId, locs);
       const photo = photosMap[item.photoId];
       if (!photo) {
         issues.push({
@@ -205,6 +210,26 @@ export function validateProjectForPrint(
       }
     });
   });
+
+  for (const [photoId, locs] of photoUsageMap.entries()) {
+    if (locs.length > 1) {
+      const photo = photosMap[photoId];
+      const targetLoc = locs[1];
+      issues.push({
+        id: `dup-photo-${photoId}`,
+        severity: 'warning',
+        spreadIndex: targetLoc.spreadIndex,
+        pageNumber: targetLoc.pageNumber,
+        photoId,
+        code: 'DUPLICATE_PHOTO_IN_BOOK',
+        message: `${photo?.filename || photoId} appears ${locs.length} times in the book (${locs
+          .map((l) => `Spread ${l.spreadIndex + 1}`)
+          .join(', ')}).`,
+        detail:
+          'This photograph is shown on more than one page/spread. Remove any unintended duplicate placement in 3. Edit Pages.',
+      });
+    }
+  }
 
   const hasError = issues.some((i) => i.severity === 'error');
   return {
