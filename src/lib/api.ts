@@ -1,5 +1,6 @@
 import type {
   BookProject,
+  DuplicateGroup,
   EditorialStyle,
   LayoutProposal,
   LayoutSuggestion,
@@ -50,6 +51,10 @@ export const api = {
 
   getLibrary: async (): Promise<LibraryDatabase> => {
     return handleJson(await fetch('/api/library'));
+  },
+
+  getDuplicates: async (): Promise<{ groups: DuplicateGroup[]; totalDuplicatePhotos: number }> => {
+    return handleJson(await fetch('/api/library/duplicates'));
   },
 
   addRootFolder: async (folderPath: string, label?: string): Promise<ScanResponse> => {
@@ -104,8 +109,18 @@ export const api = {
     );
   },
 
-  listProjects: async (): Promise<{ projects: BookProject[]; defaultCss: string }> => {
+  listProjects: async (): Promise<{ projects: BookProject[]; defaultCss: string; downloadsDir?: string }> => {
     return handleJson(await fetch('/api/projects'));
+  },
+
+  activateProject: async (
+    projectId: string
+  ): Promise<{ project: BookProject; library: LibraryDatabase }> => {
+    return handleJson(
+      await fetch(`/api/projects/${encodeURIComponent(projectId)}/activate`, {
+        method: 'POST',
+      })
+    );
   },
 
   createProject: async (title: string, selectedPhotoIds: string[] = []): Promise<BookProject> => {

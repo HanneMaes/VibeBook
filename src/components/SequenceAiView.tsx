@@ -90,6 +90,14 @@ const CATEGORY_META: Record<
     label: 'Extreme Crops & Panoramas',
     shortLabel: 'Panoramas',
   },
+  'tinted-background': {
+    label: 'Color-Matched Page Backgrounds',
+    shortLabel: 'Page Colors',
+  },
+  'colored-border': {
+    label: 'Image-Matched Photo Borders',
+    shortLabel: 'Photo Borders',
+  },
   'color-relationships': {
     label: 'Colour Relationships',
     shortLabel: 'Colour',
@@ -159,6 +167,7 @@ function computeSuggestionCropStyle(
     height: `${imgH}%`,
     maxWidth: 'none',
     maxHeight: 'none',
+    objectFit: 'cover',
     transform: crop.rotation ? `rotate(${crop.rotation}deg)` : undefined,
     transformOrigin: 'center center',
   };
@@ -179,7 +188,6 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     spreads: BookSpread[];
     baseProject: BookProject;
   } | null>(null);
-  const [selectedSugIds, setSelectedSugIds] = useState<string[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<'all' | HighlightCategory>('all');
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
   const [lastBuiltCount, setLastBuiltCount] = useState<number | null>(null);
@@ -257,7 +265,6 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     setError(null);
     try {
       const res = await onGenerateProposal('chronological', customNote.trim() || undefined);
-      setSelectedSugIds([]);
       const generatedSpreads = res.proposal.spreads.map((sp, i) => ({ ...sp, index: i }));
 
       if (manualSpreads.length > 0) {
@@ -274,12 +281,6 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     } finally {
       setGenerating(false);
     }
-  };
-
-  const toggleSuggestion = (id: string) => {
-    setSelectedSugIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
   };
 
   const addSuggestionToBook = (sug: LayoutSuggestion) => {
@@ -299,27 +300,6 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     window.setTimeout(() => {
       setJustAddedId((curr) => (curr === sug.id ? null : curr));
     }, 2000);
-  };
-
-  const appendSelectedSuggestionsToCurrentBook = () => {
-    const picked = suggestions.filter((s) => selectedSugIds.includes(s.id));
-    if (picked.length === 0) return;
-    const result = [...project.spreads];
-    for (const sug of picked) {
-      const fresh = cloneSpreadFresh(sug.spread, result.length);
-      const folderIdx = sug.anchorFolder
-        ? result.findIndex((sp) => sp.chapter === sug.anchorFolder)
-        : -1;
-      if (folderIdx >= 0) {
-        result.splice(folderIdx + 1, 0, fresh);
-      } else {
-        result.push(fresh);
-      }
-    }
-    const nextSpreads = result.map((s, i) => ({ ...s, index: i }));
-    onUpdateProject({ ...project, spreads: nextSpreads });
-    setSelectedSugIds([]);
-    onGoToStudio();
   };
 
   const isMixedMode = !project.designGuidance.preferSinglePhotoPages;
@@ -676,38 +656,14 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
         {/* Step 2C: Best Suggestions — Full Width of Parent */}
         {suggestions.length > 0 && (
           <section className="space-y-4">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-[#52525B]">Step 2C (Optional)</div>
-                <h3 className="mt-0.5 font-serif text-2xl font-semibold text-[#111113]">
-                  Best Suggestions ({suggestions.length})
-                </h3>
-                <p className="text-xs text-[#52525B]">
-                  Special spread ideas found in your photos (full-bleed singles, full-bleed doubles, panoramas, pairings, and grids). Click Add on any suggestion you want in your book.
-                </p>
-              </div>
-
-              {selectedSugIds.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-[#2563EB]/30 bg-white px-3 py-2 text-xs shadow-xs">
-                  <span className="font-medium text-[#111113] tabular-nums">
-                    {selectedSugIds.length} selected
-                  </span>
-                  <button
-                    type="button"
-                    onClick={appendSelectedSuggestionsToCurrentBook}
-                    className="rounded bg-[#2563EB] px-3 py-1 font-medium text-white hover:bg-[#1D4ED8]"
-                  >
-                    Add Selected to Book
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSugIds([])}
-                    className="px-2 py-1 text-[#52525B] hover:text-[#111113]"
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
+            <div>
+              <div className="text-xs font-semibold text-[#52525B]">Step 2C (Optional)</div>
+              <h3 className="mt-0.5 font-serif text-2xl font-semibold text-[#111113]">
+                Best Suggestions ({suggestions.length})
+              </h3>
+              <p className="text-xs text-[#52525B]">
+                Special spread ideas found in your photos (full-bleed pages, panoramas, color-matched page backgrounds, image-matched photo borders, pairings, and collages). Click <strong>Add Spread to Book</strong> on any idea you want to include.
+              </p>
             </div>
 
             {/* Category Filter Chips */}
@@ -746,12 +702,15 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
             {/* Full-Width Suggestion Cards */}
             <div className="space-y-6">
               {filteredSuggestions.map((sug) => {
-                const isSelected = selectedSugIds.includes(sug.id);
                 const wasAdded = justAddedId === sug.id;
                 const sp = sug.spread;
                 const isSpread = sp.kind === 'spread';
                 const spWMm = isSpread ? project.format.widthMm * 2 : project.format.widthMm;
                 const spHMm = project.format.heightMm;
+                const spreadRatio = spWMm / Math.max(1, spHMm);
+                const maxPreviewWidthPx = isSpread
+                  ? Math.min(980, Math.round(540 * spreadRatio))
+                  : Math.min(440, Math.round(420 * spreadRatio));
                 const formatTag =
                   sug.category === 'full-bleed-double'
                     ? '2-Page Full Bleed'
@@ -759,17 +718,25 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                     ? '1-Page Full Bleed'
                     : sug.category === 'panoramic-crop'
                     ? 'Ultra-Wide Panorama Crop'
+                    : sug.category === 'tinted-background'
+                    ? isSpread
+                      ? '2-Page Tinted Ground'
+                      : '1-Page Tinted Ground'
+                    : sug.category === 'colored-border'
+                    ? isSpread
+                      ? '2-Page Colored Borders'
+                      : '1-Page Colored Border'
                     : isSpread
                     ? '2-Page Spread'
                     : '1-Page Plate';
+                const spBaseBg =
+                  sp.spreadOverrides?.backgroundColor || project.globalDesign.backgroundColor;
+                const spLeftBg = sp.leftPageOverrides?.backgroundColor || spBaseBg;
+                const spRightBg = sp.rightPageOverrides?.backgroundColor || spBaseBg;
                 return (
                   <div
                     key={sug.id}
-                    className={`w-full rounded-lg border bg-white p-6 transition-colors ${
-                      isSelected
-                        ? 'border-[#2563EB] ring-1 ring-[#2563EB]'
-                        : 'border-[#E4E4E7]'
-                    }`}
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white p-6"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -783,25 +750,34 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                       </span>
                     </div>
 
-                    {/* Full-Width Large Spread Preview */}
+                    {/* Full-Width Large Unsquished Spread Preview */}
                     <div className="mt-4 flex w-full items-center justify-center rounded-md border border-[#E4E4E7] bg-[#EFEFED] p-5 sm:p-8">
                       <div
                         className="relative overflow-hidden border border-black/15 shadow-lg"
                         style={{
-                          backgroundColor:
-                            sp.spreadOverrides?.backgroundColor ||
-                            project.globalDesign.backgroundColor,
-                          aspectRatio: isSpread
-                            ? `${(project.format.widthMm * 2) / project.format.heightMm}`
-                            : `${project.format.widthMm / project.format.heightMm}`,
-                          width: isSpread ? '100%' : 'auto',
-                          maxWidth: '100%',
-                          height: isSpread ? 'auto' : '380px',
-                          maxHeight: '520px',
+                          backgroundColor: isSpread ? spBaseBg : spRightBg,
+                          aspectRatio: `${spWMm} / ${spHMm}`,
+                          width: '100%',
+                          maxWidth: `${maxPreviewWidthPx}px`,
                         }}
                       >
-                        {isSpread && (
-                          <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px bg-black/20" />
+                        {isSpread ? (
+                          <>
+                            <div
+                              className="absolute inset-y-0 left-0 w-1/2"
+                              style={{ backgroundColor: spLeftBg }}
+                            />
+                            <div
+                              className="absolute inset-y-0 right-0 w-1/2"
+                              style={{ backgroundColor: spRightBg }}
+                            />
+                            <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px bg-black/20" />
+                          </>
+                        ) : (
+                          <div
+                            className="absolute inset-0"
+                            style={{ backgroundColor: spRightBg }}
+                          />
                         )}
                         {sp.items.map((item) => {
                           const photo = photosMap[item.photoId];
@@ -813,30 +789,47 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                             spWMm,
                             spHMm
                           );
+                          const frameEnabled =
+                            !item.fullBleed &&
+                            (item.frameOverride?.enabled ?? project.globalDesign.frameEnabled);
+                          const frameWidthPx =
+                            item.frameOverride?.widthPx ?? project.globalDesign.frameWidthPx;
+                          const frameColor =
+                            item.frameOverride?.color ?? project.globalDesign.frameColor;
+                          const borderRadiusPx = item.fullBleed
+                            ? 0
+                            : item.frameOverride?.radiusPx ?? project.globalDesign.cornerRadiusPx;
                           return (
                             <div
                               key={item.id}
-                              className="absolute overflow-hidden"
+                              className="absolute"
                               style={{
                                 left: `${item.xPct}%`,
                                 top: `${item.yPct}%`,
                                 width: `${item.wPct}%`,
                                 height: `${item.hPct}%`,
                                 zIndex: item.zIndex,
+                                borderStyle: frameEnabled ? 'solid' : 'none',
+                                borderWidth: frameEnabled ? `${frameWidthPx}px` : 0,
+                                borderColor: frameColor,
+                                borderRadius: `${borderRadiusPx}px`,
+                                boxSizing: 'border-box',
                               }}
                             >
-                              <img
-                                src={`/api/media/thumb/${item.photoId}`}
-                                alt=""
-                                style={cropStyle}
-                                className={
-                                  cropStyle
-                                    ? undefined
-                                    : `h-full w-full ${
-                                        item.fullBleed ? 'object-cover' : 'object-contain'
-                                      }`
-                                }
-                              />
+                              <div className="relative h-full w-full overflow-hidden">
+                                <img
+                                  src={`/api/media/thumb/${item.photoId}`}
+                                  alt=""
+                                  style={cropStyle}
+                                  className={
+                                    cropStyle
+                                      ? undefined
+                                      : `h-full w-full ${
+                                          item.fullBleed ? 'object-cover' : 'object-contain'
+                                        }`
+                                  }
+                                />
+                              </div>
                             </div>
                           );
                         })}
@@ -852,15 +845,6 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">
-                        <label className="flex cursor-pointer items-center gap-2 text-xs text-[#52525B] hover:text-[#111113]">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSuggestion(sug.id)}
-                            className="h-4 w-4 accent-[#2563EB]"
-                          />
-                          <span>Select</span>
-                        </label>
                         <button
                           type="button"
                           onClick={() => addSuggestionToBook(sug)}

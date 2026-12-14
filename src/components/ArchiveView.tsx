@@ -1,19 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  Check,
   CheckSquare,
+  Copy,
   Crop,
   FolderPlus,
+  Loader2,
   Plus,
   RefreshCw,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
+import { api } from '../lib/api';
 import type {
   BookProject,
+  DuplicateGroup,
   LibraryDatabase,
   LibraryPhoto,
   PhotoPriority,
@@ -60,12 +65,48 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [rescanningId, setRescanningId] = useState<string | null>(null);
   const [showExif, setShowExif] = useState(false);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [scanningDuplicates, setScanningDuplicates] = useState(false);
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
 
   const allPhotos = useMemo(() => Object.values(library.photos), [library.photos]);
   const unresolvedCount = useMemo(
     () => allPhotos.filter((p) => p.status !== 'online').length,
     [allPhotos]
   );
+
+  const scanForDuplicates = useCallback(async () => {
+    setScanningDuplicates(true);
+    setDuplicateError(null);
+    try {
+      const res = await api.getDuplicates();
+      setDuplicateGroups(res.groups);
+    } catch (err) {
+      setDuplicateError((err as Error).message);
+    } finally {
+      setScanningDuplicates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (allPhotos.length < 2) {
+      setDuplicateGroups([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getDuplicates()
+      .then((res) => {
+        if (!cancelled) setDuplicateGroups(res.groups);
+      })
+      .catch(() => {
+        // Ignore background scan failures; manual click will show any error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [allPhotos.length, library.rootFolders.length]);
 
   const folderTree = useMemo(() => {
     const counts = new Map<string, number>();
@@ -81,6 +122,20 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     () => new Set(project?.selectedPhotoIds ?? []),
     [project?.selectedPhotoIds]
   );
+
+  const extraDuplicateIdsInBook = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const group of duplicateGroups) {
+      for (const id of group.photoIds) {
+        if (id !== group.keepPhotoId && selectedBookSet.has(id) && !seen.has(id)) {
+          seen.add(id);
+          ids.push(id);
+        }
+      }
+    }
+    return ids;
+  }, [duplicateGroups, selectedBookSet]);
 
   const filteredPhotos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -344,6 +399,34 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 Resolve {unresolvedCount} Moved/Missing
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowDuplicatesModal(true);
+                void scanForDuplicates();
+              }}
+              className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                extraDuplicateIdsInBook.length > 0
+                  ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  : duplicateGroups.length > 0
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-[#E4E4E7] bg-white text-[#111113] hover:bg-[#F4F4F5]'
+              }`}
+            >
+              {scanningDuplicates ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {duplicateGroups.length > 0
+                  ? extraDuplicateIdsInBook.length > 0
+                    ? `Duplicates (${duplicateGroups.length})`
+                    : `Duplicates Cleaned (${duplicateGroups.length})`
+                  : 'Find Duplicates'}
+              </span>
+            </button>
 
             <input
               type="search"
@@ -683,6 +766,230 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             />
           </div>
         </aside>
+      )}
+
+      {/* Duplicate Photos Detection & Review Modal */}
+      {showDuplicatesModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShowDuplicatesModal(false)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E4E4E7] px-6 py-4">
+              <div>
+                <h2 className="font-serif text-xl font-semibold text-[#111113]">
+                  Duplicate &amp; Visually Similar Photos
+                </h2>
+                <p className="mt-0.5 text-xs text-[#52525B]">
+                  Detects identical file copies and visually near-identical shots. Excluding a copy only removes it from this book — your original files on disk are never touched.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void scanForDuplicates()}
+                  disabled={scanningDuplicates}
+                  className="flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${scanningDuplicates ? 'animate-spin' : ''}`} />
+                  Re-check
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDuplicatesModal(false)}
+                  className="rounded-md p-1.5 text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#111113]"
+                  aria-label="Close duplicate review"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {duplicateGroups.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] bg-[#FAFAFA] px-6 py-3">
+                <div className="text-xs text-[#52525B]">
+                  <span className="font-semibold text-[#111113]">
+                    {duplicateGroups.length} duplicate {duplicateGroups.length === 1 ? 'group' : 'groups'}
+                  </span>
+                  {' · '}
+                  {extraDuplicateIdsInBook.length > 0
+                    ? `${extraDuplicateIdsInBook.length} extra ${extraDuplicateIdsInBook.length === 1 ? 'copy is' : 'copies are'} still included in your book`
+                    : 'All extra copies are currently excluded from your book'}
+                </div>
+                {project && (
+                  <button
+                    type="button"
+                    disabled={extraDuplicateIdsInBook.length === 0}
+                    onClick={() => {
+                      const keepIds = Array.from(
+                        new Set(duplicateGroups.map((g) => g.keepPhotoId))
+                      );
+                      onSelectAllInViewForBook(extraDuplicateIdsInBook, false);
+                      if (keepIds.some((id) => !selectedBookSet.has(id))) {
+                        onSelectAllInViewForBook(keepIds, true);
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      extraDuplicateIdsInBook.length > 0
+                        ? 'bg-[#111113] text-white hover:bg-[#27272A]'
+                        : 'bg-emerald-50 text-emerald-700 cursor-default'
+                    }`}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {extraDuplicateIdsInBook.length > 0
+                      ? `Exclude All Extra Copies (${extraDuplicateIdsInBook.length})`
+                      : 'All Extra Copies Excluded'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {duplicateError && (
+                <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+                  {duplicateError}
+                </div>
+              )}
+
+              {scanningDuplicates && duplicateGroups.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 py-16 text-xs text-[#52525B]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Comparing file signatures and visual similarity...</span>
+                </div>
+              ) : duplicateGroups.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#E4E4E7] bg-[#FAFAFA] py-14 text-center">
+                  <div className="text-sm font-medium text-[#111113]">
+                    No duplicate images found
+                  </div>
+                  <p className="mt-1 text-xs text-[#52525B]">
+                    Every photograph in your scanned folders appears unique.
+                  </p>
+                </div>
+              ) : (
+                duplicateGroups.map((group) => {
+                  const groupPhotos = group.photoIds
+                    .map((id) => library.photos[id])
+                    .filter((p): p is LibraryPhoto => Boolean(p));
+                  const extraIds = group.photoIds.filter(
+                    (id) => id !== group.keepPhotoId && selectedBookSet.has(id)
+                  );
+                  return (
+                    <div
+                      key={group.id}
+                      className="rounded-lg border border-[#E4E4E7] bg-white p-4"
+                    >
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                              group.kind === 'exact'
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-blue-100 text-blue-900'
+                            }`}
+                          >
+                            {group.kind === 'exact' ? 'Exact Copy' : 'Visually Similar'}
+                          </span>
+                          <span className="text-xs font-medium text-[#111113]">
+                            {group.reason}
+                          </span>
+                        </div>
+                        {project && extraIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectAllInViewForBook(extraIds, false);
+                              if (!selectedBookSet.has(group.keepPhotoId)) {
+                                onSelectAllInViewForBook([group.keepPhotoId], true);
+                              }
+                            }}
+                            className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                          >
+                            Keep Best &amp; Skip {extraIds.length}{' '}
+                            {extraIds.length === 1 ? 'Copy' : 'Copies'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                        {groupPhotos.map((p) => {
+                          const isRecommended = p.id === group.keepPhotoId;
+                          const inBook = selectedBookSet.has(p.id);
+                          const sizeLabel =
+                            p.fileSize >= 1024 * 1024
+                              ? `${(p.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                              : `${Math.round(p.fileSize / 1024)} KB`;
+                          return (
+                            <div
+                              key={p.id}
+                              className={`flex flex-col rounded-md border p-2.5 transition-colors ${
+                                isRecommended
+                                  ? 'border-emerald-300 bg-emerald-50/30'
+                                  : inBook
+                                    ? 'border-[#E4E4E7] bg-white'
+                                    : 'border-[#E4E4E7] bg-[#FAFAFA] opacity-75'
+                              }`}
+                            >
+                              <div className="relative aspect-[4/3] overflow-hidden rounded bg-[#F4F4F5]">
+                                <img
+                                  src={`/api/media/thumb/${p.id}`}
+                                  alt={p.filename}
+                                  loading="lazy"
+                                  className="h-full w-full object-contain"
+                                />
+                                <div className="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
+                                  {isRecommended && (
+                                    <span className="rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+                                      Recommended Keep
+                                    </span>
+                                  )}
+                                  {p.priority !== 'standard' && (
+                                    <span className="rounded bg-[#2563EB] px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+                                      {p.priority === 'hero' ? 'Spread' : 'Fav'}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="mt-2 truncate text-xs font-medium text-[#111113]" title={p.filename}>
+                                {p.filename}
+                              </div>
+                              <div className="mt-0.5 truncate text-[11px] text-[#52525B]" title={p.relativePath}>
+                                {p.folderPath || 'root'}
+                              </div>
+                              <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#71717A] tabular-nums">
+                                <span>
+                                  {p.width}×{p.height}
+                                </span>
+                                <span>{sizeLabel}</span>
+                              </div>
+
+                              {project && p.status === 'online' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onTogglePhotoInBook(p.id)}
+                                  className={`mt-2.5 w-full rounded px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                                    inBook
+                                      ? 'bg-[#111113] text-white hover:bg-[#27272A]'
+                                      : 'border border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#111113]'
+                                  }`}
+                                >
+                                  {inBook ? 'Included in Book' : 'Excluded from Book'}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

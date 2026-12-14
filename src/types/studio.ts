@@ -68,6 +68,14 @@ export interface LibraryDatabase {
   photos: Record<string, LibraryPhoto>;
 }
 
+export interface DuplicateGroup {
+  id: string;
+  kind: 'exact' | 'visual';
+  reason: string;
+  photoIds: string[];
+  keepPhotoId: string;
+}
+
 export interface CropState {
   // Normalized crop rectangle within source image (0..1)
   x: number;
@@ -187,6 +195,15 @@ export interface PageDesignOverride {
   guidanceNote?: string;
 }
 
+export interface BlurredBackgroundEffect {
+  enabled: boolean;
+  photoId: string;
+  blurAmount: number; // 0..80 px
+  noiseAmount: number; // 0..100 %
+  noiseScale: number; // 0.5..4
+  saturation: number; // 0..200 %
+}
+
 export interface BookSpread {
   id: string;
   index: number;
@@ -199,6 +216,7 @@ export interface BookSpread {
   leftPageOverrides?: PageDesignOverride;
   rightPageOverrides?: PageDesignOverride;
   spreadOverrides?: PageDesignOverride;
+  blurredBackground?: BlurredBackgroundEffect;
   items: SpreadPhotoItem[];
 }
 
@@ -207,6 +225,8 @@ export type HighlightCategory =
   | 'full-bleed-double'
   | 'full-bleed-single'
   | 'panoramic-crop'
+  | 'tinted-background'
+  | 'colored-border'
   | 'color-relationships'
   | 'contrasting'
   | 'asymmetrical'

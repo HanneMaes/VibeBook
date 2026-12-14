@@ -6,6 +6,7 @@ import exifr from 'exifr';
 import type {
   CandidateMatch,
   ColorTemperature,
+  DuplicateGroup,
   ExifMetadata,
   LibraryDatabase,
   LibraryPhoto,
@@ -518,3 +519,125 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
     library: db,
   };
 }
+
+export function findLibraryDuplicates(db: LibraryDatabase): {
+  groups: DuplicateGroup[];
+  totalDuplicatePhotos: number;
+} {
+  const photos = Object.values(db.photos).filter((p) => p.status === 'online');
+  const n = photos.length;
+  if (n < 2) return { groups: [], totalDuplicatePhotos: 0 };
+
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const edgeKind = new Map<string, 'exact' | 'visual'>();
+
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a: number, b: number, kind: 'exact' | 'visual') => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      parent[rb] = ra;
+    }
+    const key = ra < rb ? `${ra}:${rb}` : `${rb}:${ra}`;
+    if (kind === 'exact' || !edgeKind.has(key)) {
+      edgeKind.set(key, kind);
+    }
+  };
+
+  // 1. Exact duplicate grouping via sha256Prefix + fileSize
+  const byExact = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    const p = photos[i];
+    if (!p.sha256Prefix) continue;
+    const key = `${p.fileSize}:${p.sha256Prefix}`;
+    const bucket = byExact.get(key) || [];
+    bucket.push(i);
+    byExact.set(key, bucket);
+  }
+  for (const bucket of byExact.values()) {
+    if (bucket.length > 1) {
+      for (let k = 1; k < bucket.length; k++) {
+        union(bucket[0], bucket[k], 'exact');
+      }
+    }
+  }
+
+  // 2. Visual duplicate grouping via dHash + compatible aspect ratio
+  for (let i = 0; i < n; i++) {
+    const a = photos[i];
+    if (!a.dhash || a.dhash.length < 8) continue;
+    for (let j = i + 1; j < n; j++) {
+      const b = photos[j];
+      if (!b.dhash || b.dhash.length < 8) continue;
+      if (Math.abs(a.aspectRatio - b.aspectRatio) > 0.08) continue;
+      const dist = hammingDistanceHex(a.dhash, b.dhash);
+      if (dist <= 5) {
+        union(i, j, 'visual');
+      }
+    }
+  }
+
+  // Collect clusters with > 1 member
+  const clusters = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const arr = clusters.get(r) || [];
+    arr.push(i);
+    clusters.set(r, arr);
+  }
+
+  const scorePhotoKeep = (p: LibraryPhoto): number => {
+    let s = 0;
+    if (p.priority === 'hero') s += 1e13;
+    else if (p.favourite || p.priority === 'favourite') s += 5e12;
+    s += p.width * p.height * 100;
+    s += Math.min(1e9, p.fileSize / 1024);
+    return s;
+  };
+
+  const groups: DuplicateGroup[] = [];
+  let totalDuplicatePhotos = 0;
+
+  for (const indices of clusters.values()) {
+    if (indices.length < 2) continue;
+
+    // Determine if all members share an exact file hash or are visually similar
+    const first = photos[indices[0]];
+    const allExact = indices.every(
+      (idx) =>
+        photos[idx].fileSize === first.fileSize &&
+        photos[idx].sha256Prefix === first.sha256Prefix
+    );
+    const kind: 'exact' | 'visual' = allExact ? 'exact' : 'visual';
+
+    const sortedPhotos = indices
+      .map((idx) => photos[idx])
+      .sort((a, b) => {
+        const diff = scorePhotoKeep(b) - scorePhotoKeep(a);
+        if (diff !== 0) return diff;
+        return a.relativePath.localeCompare(b.relativePath);
+      });
+
+    totalDuplicatePhotos += sortedPhotos.length - 1;
+    groups.push({
+      id: `dup_${sortedPhotos[0].id}`,
+      kind,
+      reason:
+        kind === 'exact'
+          ? `${sortedPhotos.length} identical file copies (${(sortedPhotos[0].fileSize / (1024 * 1024)).toFixed(1)} MB each)`
+          : `${sortedPhotos.length} visually identical / re-saved copies`,
+      photoIds: sortedPhotos.map((p) => p.id),
+      keepPhotoId: sortedPhotos[0].id,
+    });
+  }
+
+  groups.sort((a, b) => (a.kind === b.kind ? b.photoIds.length - a.photoIds.length : a.kind === 'exact' ? -1 : 1));
+  return { groups, totalDuplicatePhotos };
+}
+

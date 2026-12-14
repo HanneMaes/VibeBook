@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import sharp from 'sharp';
 import { PDFDocument, rgb, StandardFonts, PDFPage } from 'pdf-lib';
 import type {
+  BlurredBackgroundEffect,
   BookProject,
   BookSpread,
   LibraryPhoto,
@@ -286,6 +287,83 @@ async function renderCroppedPrintJpeg(
     .toBuffer();
 }
 
+async function renderBlurredBackgroundJpeg(
+  photo: LibraryPhoto,
+  effect: BlurredBackgroundEffect,
+  targetWidthPx: number,
+  targetHeightPx: number,
+  sliceSide: 'left' | 'right' | 'full',
+  quality: number
+): Promise<Buffer> {
+  const maxW = Math.min(1800, Math.max(240, Math.round(targetWidthPx)));
+  const ratio = targetHeightPx / Math.max(1, targetWidthPx);
+  const outW = maxW;
+  const outH = Math.max(120, Math.round(outW * ratio));
+
+  // Scale slightly above 1.0 before blurring to avoid edge vignetting, then crop cleanly
+  let pipeline = sharp(photo.absolutePath, { failOn: 'none' })
+    .rotate()
+    .resize({
+      width: outW,
+      height: outH,
+      fit: 'cover',
+      position: 'centre',
+    })
+    .modulate({
+      saturation: Math.max(0, Math.min(2.5, effect.saturation / 100)),
+    });
+
+  // Scale CSS blur radius to match output resolution cleanly
+  const sigma = Math.max(0, (effect.blurAmount * (outW / 900)) * 0.65);
+  if (sigma >= 0.35) {
+    pipeline = pipeline.blur(Math.min(100, sigma));
+  }
+
+  let baseBuf = await pipeline.png().toBuffer();
+
+  if (effect.noiseAmount > 0) {
+    const scale = Math.max(0.5, Math.min(4, effect.noiseScale || 1));
+    const grainW = Math.max(24, Math.round(outW / (scale * 1.4)));
+    const grainH = Math.max(24, Math.round(outH / (scale * 1.4)));
+    const raw = Buffer.allocUnsafe(grainW * grainH * 4);
+    const alphaVal = Math.max(0, Math.min(190, Math.round((effect.noiseAmount / 100) * 165)));
+    let seed = 0x9e3779b9;
+    for (let i = 0; i < grainW * grainH; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const g = (seed >>> 24) & 0xff;
+      const off = i * 4;
+      raw[off] = g;
+      raw[off + 1] = g;
+      raw[off + 2] = g;
+      raw[off + 3] = alphaVal;
+    }
+    const noiseLayer = await sharp(raw, {
+      raw: { width: grainW, height: grainH, channels: 4 },
+    })
+      .resize({ width: outW, height: outH, kernel: sharp.kernel.cubic })
+      .png()
+      .toBuffer();
+
+    baseBuf = await sharp(baseBuf)
+      .composite([{ input: noiseLayer, blend: 'overlay' }])
+      .png()
+      .toBuffer();
+  }
+
+  if (sliceSide !== 'full') {
+    const halfW = Math.floor(outW / 2);
+    const extractLeft = sliceSide === 'left' ? 0 : halfW;
+    const extractW = sliceSide === 'left' ? halfW : outW - halfW;
+    baseBuf = await sharp(baseBuf)
+      .extract({ left: extractLeft, top: 0, width: extractW, height: outH })
+      .toBuffer();
+  }
+
+  return sharp(baseBuf)
+    .jpeg({ quality: Math.max(70, Math.min(95, quality)), mozjpeg: true })
+    .toBuffer();
+}
+
 function drawCropMarks(
   page: PDFPage,
   trimX: number,
@@ -394,6 +472,33 @@ export async function generateProjectPdf(
 
     const isSpread = spec.spread.kind === 'spread';
     const spreadTotalWMm = isSpread ? widthMm * 2 : widthMm;
+
+    if (spec.spread.blurredBackground?.enabled) {
+      const bgEff = spec.spread.blurredBackground;
+      const bgPhoto = photosMap[bgEff.photoId];
+      if (bgPhoto && bgPhoto.status === 'online' && fs.existsSync(bgPhoto.absolutePath)) {
+        const bgTargetW = ((spreadTotalWMm + activeBleedMm * 2) / 25.4) * Math.min(180, options.targetDpi);
+        const bgTargetH = ((heightMm + activeBleedMm * 2) / 25.4) * Math.min(180, options.targetDpi);
+        const sliceSide: 'left' | 'right' | 'full' =
+          isSpread && spec.side !== 'full-spread' ? spec.side : 'full';
+        const bgJpg = await renderBlurredBackgroundJpeg(
+          bgPhoto,
+          bgEff,
+          bgTargetW,
+          bgTargetH,
+          sliceSide,
+          options.jpegQuality
+        );
+        const embeddedBg = await pdfDoc.embedJpg(bgJpg);
+        pdfPage.drawImage(embeddedBg, {
+          x: offsetXPt - bleedPt,
+          y: offsetYPt - bleedPt,
+          width: trimWPt + bleedPt * 2,
+          height: trimHPt + bleedPt * 2,
+        });
+      }
+    }
+
     const sortedItems = [...spec.spread.items].sort((a, b) => a.zIndex - b.zIndex);
 
     for (const item of sortedItems) {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookPlus, Loader2, Trash2 } from 'lucide-react';
+import { BookPlus, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   BookProject,
   CropState,
@@ -13,6 +13,7 @@ import type {
 import { api } from './lib/api';
 import { ArchiveView } from './components/ArchiveView';
 import { SequenceAiView } from './components/SequenceAiView';
+import { BlurredSuggestionsView } from './components/BlurredSuggestionsView';
 import { BookStudioView } from './components/BookStudioView';
 import { PrintExportView } from './components/PrintExportView';
 import { FeaturesView } from './components/FeaturesView';
@@ -20,7 +21,9 @@ import { FolderBrowserModal } from './components/FolderBrowserModal';
 import { RelocationModal } from './components/RelocationModal';
 import { CropModal } from './components/CropModal';
 
-type WorkspaceTab = 'archive' | 'sequence' | 'studio' | 'print' | 'features';
+type WorkspaceTab = 'archive' | 'sequence' | 'blurred' | 'studio' | 'print' | 'features';
+
+const APP_VERSION = 'v0.14';
 
 const HEADER_PALETTE = [
   'bg-[#DBEAFE] border-[#93C5FD]', // Crisp Sky Blue
@@ -76,6 +79,7 @@ export default function App() {
 
   const [booting, setBooting] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [refreshingProjects, setRefreshingProjects] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
@@ -133,22 +137,39 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [libData, projData] = await Promise.all([
+        const [initialLib, projData] = await Promise.all([
           api.getLibrary(),
           api.listProjects(),
         ]);
         if (!mounted) return;
-        setLibrary(libData);
+
+        let activeLib = initialLib;
+        let loadedProjects = projData.projects;
+
+        // If library is empty but Downloads has a self-contained save file, restore its library state first
+        if (loadedProjects.length > 0 && Object.keys(activeLib.photos).length === 0) {
+          try {
+            const activated = await api.activateProject(loadedProjects[0].id);
+            if (!mounted) return;
+            activeLib = activated.library;
+            loadedProjects = loadedProjects.map((p) =>
+              p.id === activated.project.id ? activated.project : p
+            );
+          } catch {
+            // fallback to initial state if restore fails
+          }
+        }
+
+        setLibrary(activeLib);
         setDefaultCss(projData.defaultCss);
 
-        const onlineIds = Object.values(libData.photos)
+        const onlineIds = Object.values(activeLib.photos)
           .filter((p) => p.status === 'online')
           .map((p) => p.id);
 
-        if (projData.projects.length > 0) {
-          // Prune deleted/sample photo IDs & if project has 0 selected photos while library has photos, include all by default
-          const validIdSet = new Set(Object.keys(libData.photos));
-          const cleanedProjects = projData.projects.map((p, idx) => {
+        if (loadedProjects.length > 0) {
+          const validIdSet = new Set(Object.keys(activeLib.photos));
+          const cleanedProjects = loadedProjects.map((p, idx) => {
             const cleanedSelected = p.selectedPhotoIds.filter((id) => validIdSet.has(id));
             if (idx === 0 && cleanedSelected.length === 0 && onlineIds.length > 0) {
               return { ...p, selectedPhotoIds: onlineIds };
@@ -320,6 +341,44 @@ export default function App() {
     });
   };
 
+  const handleSelectProject = async (nextId: string) => {
+    await flushPendingSave();
+    try {
+      const activated = await api.activateProject(nextId);
+      setLibrary(activated.library);
+      setProjects((prev) => {
+        const exists = prev.some((p) => p.id === activated.project.id);
+        return exists
+          ? prev.map((p) => (p.id === activated.project.id ? activated.project : p))
+          : [activated.project, ...prev];
+      });
+      setActiveProjectId(activated.project.id);
+      setActiveSpreadIndex(0);
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
+  };
+
+  const handleRefreshDownloadsProjects = async () => {
+    setRefreshingProjects(true);
+    try {
+      await flushPendingSave();
+      const projData = await api.listProjects();
+      setProjects(projData.projects);
+      const stillExists = projData.projects.some((p) => p.id === activeProjectId);
+      if (!stillExists && projData.projects[0]) {
+        const activated = await api.activateProject(projData.projects[0].id);
+        setLibrary(activated.library);
+        setActiveProjectId(activated.project.id);
+        setActiveSpreadIndex(0);
+      }
+    } catch (err) {
+      setBannerError((err as Error).message);
+    } finally {
+      setRefreshingProjects(false);
+    }
+  };
+
   const handleCreateProject = async () => {
     await flushPendingSave();
     const title = `VibeBook ${projects.length + 1}`;
@@ -337,8 +396,12 @@ export default function App() {
     await api.deleteProject(activeProject.id);
     const remaining = projects.filter((p) => p.id !== activeProject.id);
     setProjects(remaining);
-    setActiveProjectId(remaining[0]?.id ?? null);
-    setActiveSpreadIndex(0);
+    if (remaining[0]) {
+      await handleSelectProject(remaining[0].id);
+    } else {
+      setActiveProjectId(null);
+      setActiveSpreadIndex(0);
+    }
   };
 
   const handleGenerateProposal = async (
@@ -477,9 +540,12 @@ export default function App() {
               e.preventDefault();
               switchTab('archive');
             }}
-            className="font-serif text-2xl font-semibold tracking-tight text-[#111113] whitespace-nowrap shrink-0"
+            className="flex items-baseline gap-1.5 font-serif text-2xl font-semibold tracking-tight text-[#111113] whitespace-nowrap shrink-0"
           >
-            VibeBook
+            <span>VibeBook</span>
+            <span className="font-sans text-[11px] font-medium tracking-normal text-[#52525B]">
+              {APP_VERSION}
+            </span>
           </a>
           <span className="h-4 w-px bg-[#E4E4E7]" aria-hidden="true" />
           <button
@@ -495,12 +561,13 @@ export default function App() {
           </button>
         </div>
 
-        {/* Zone 2: 4 Numbered Workflow Steps */}
-        <nav className="flex items-center gap-7 text-sm font-medium">
+        {/* Zone 2: Workflow Steps + Blurred Backgrounds Tab */}
+        <nav className="flex items-center gap-6 text-sm font-medium">
           {(
             [
               ['archive', '1. Photos'],
               ['sequence', '2. Layout & Ideas'],
+              ['blurred', 'Blur Ideas'],
               ['studio', '3. Edit Pages'],
               ['print', '4. Print PDF'],
             ] as Array<[WorkspaceTab, string]>
@@ -532,27 +599,36 @@ export default function App() {
         </div>
       </header>
 
-      {/* Secondary Project Bar — only on book design & print tabs */}
-      {activeProject && activeTab !== 'archive' && activeTab !== 'features' && (
+      {/* Secondary Project Bar — selects directly from single save files in Downloads */}
+      {activeProject && activeTab !== 'features' && (
         <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#E4E4E7] bg-[#FAFAFA] px-6 text-xs">
-          <div className="flex items-center gap-3">
-            <span className="text-[#52525B]">Active Book</span>
+          <div className="flex items-center gap-2.5">
+            <span className="text-[#52525B] whitespace-nowrap">Book File (Downloads)</span>
             <select
               value={activeProject.id}
-              onChange={async (e) => {
-                const nextId = e.target.value;
-                await flushPendingSave();
-                setActiveProjectId(nextId);
-                setActiveSpreadIndex(0);
-              }}
-              className="rounded border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs font-medium text-[#111113] focus:border-[#2563EB] focus:outline-none"
+              onChange={(e) => void handleSelectProject(e.target.value)}
+              className="max-w-xs rounded border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs font-medium text-[#111113] focus:border-[#2563EB] focus:outline-none"
             >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
-                </option>
-              ))}
+              {projects.map((p) => {
+                const fileName = p.autosavePath
+                  ? p.autosavePath.split(/[/\\]/).pop()
+                  : `${p.id}.json`;
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.title} ({fileName})
+                  </option>
+                );
+              })}
             </select>
+            <button
+              type="button"
+              onClick={() => void handleRefreshDownloadsProjects()}
+              disabled={refreshingProjects}
+              title="Refresh list from save files in your Downloads folder"
+              className="rounded border border-[#E4E4E7] bg-white p-1 text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#111113] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingProjects ? 'animate-spin' : ''}`} />
+            </button>
             <input
               type="text"
               value={activeProject.title}
@@ -574,7 +650,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleDeleteCurrentProject}
-                title="Delete current book project"
+                title="Delete current book save file"
                 className="rounded p-1 text-[#71717A] hover:bg-red-50 hover:text-red-600"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -592,19 +668,21 @@ export default function App() {
               onClick={() => flushPendingSave()}
               title={
                 activeProject.autosavePath
-                  ? `Auto-saves to ${activeProject.autosavePath} (click to save immediately)`
-                  : 'Auto-saves locally to Downloads (click to save immediately)'
+                  ? `Saved as single file: ${activeProject.autosavePath} (click to save immediately)`
+                  : 'Saves as a single file in Downloads (click to save immediately)'
               }
-              className="hover:text-[#111113]"
+              className="hover:text-[#111113] truncate max-w-[260px]"
             >
               {saving
                 ? 'Saving to Downloads...'
-                : `Auto-saved: ${
-                    (activeProject.title
-                      .trim()
-                      .toLowerCase()
-                      .replace(/[^a-z0-9_-]+/g, '-')
-                      .replace(/^-+|-+$/g, '') || 'vibebook') + '-autosave.json'
+                : `Saved in Downloads: ${
+                    activeProject.autosavePath
+                      ? activeProject.autosavePath.split(/[/\\]/).pop()
+                      : (activeProject.title
+                          .trim()
+                          .toLowerCase()
+                          .replace(/[^a-z0-9_-]+/g, '-')
+                          .replace(/^-+|-+$/g, '') || 'vibebook') + '-vibebook.json'
                   }`}
             </button>
           </div>
@@ -654,6 +732,19 @@ export default function App() {
             onGenerateProposal={handleGenerateProposal}
             onGoToStudio={() => {
               setActiveSpreadIndex(0);
+              setActiveTab('studio');
+            }}
+          />
+        )}
+
+        {activeTab === 'blurred' && activeProject && (
+          <BlurredSuggestionsView
+            project={activeProject}
+            photosMap={library.photos}
+            onUpdateProject={persistProjectUpdate}
+            onGoToPhotos={() => switchTab('archive')}
+            onGoToStudio={(idx) => {
+              setActiveSpreadIndex(typeof idx === 'number' ? idx : 0);
               setActiveTab('studio');
             }}
           />

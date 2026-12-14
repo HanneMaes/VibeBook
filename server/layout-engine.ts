@@ -22,6 +22,64 @@ function hexToRgbTuple(hex: string): [number, number, number] {
   ];
 }
 
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((v) => v.toString(16).padStart(2, '0'))
+      .join('')
+  ).toUpperCase();
+}
+
+function mixHex(hexA: string, hexB: string, ratioB: number): string {
+  const [r1, g1, b1] = hexToRgbTuple(hexA);
+  const [r2, g2, b2] = hexToRgbTuple(hexB);
+  const t = Math.max(0, Math.min(1, ratioB));
+  return rgbToHex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t);
+}
+
+function pickChromaticColor(colors: string[] | undefined): string {
+  if (!colors || colors.length === 0) return '#78716C';
+  let best = colors[0];
+  let bestScore = -1;
+  for (const hex of colors) {
+    const [r, g, b] = hexToRgbTuple(hex);
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Prefer colors with genuine chroma that aren't near-pure black or pure white
+    const midBonus = lum >= 28 && lum <= 228 ? 22 : 0;
+    const sc = sat + midBonus;
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = hex;
+    }
+  }
+  return best || '#78716C';
+}
+
+function makeSoftPageTint(hex: string): string {
+  const [r, g, b] = hexToRgbTuple(hex);
+  const sat = Math.max(r, g, b) - Math.min(r, g, b);
+  // Keep stronger tint for neutral tones and clean subtle paper tint for saturated ones
+  const whiteRatio = sat >= 45 ? 0.76 : 0.72;
+  return mixHex(hex, '#FAF8F5', whiteRatio);
+}
+
+function makeDeepPageGround(hex: string): string {
+  return mixHex(hex, '#141416', 0.56);
+}
+
+function makeImageMatchedBorderColor(photo: LibraryPhoto): string {
+  const base = pickChromaticColor(photo.dominantColors);
+  const [r, g, b] = hexToRgbTuple(base);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  // Ensure the border reads clearly against light paper
+  if (lum > 205) return mixHex(base, '#3F3F46', 0.42);
+  if (lum < 22) return mixHex(base, '#52525B', 0.25);
+  return base.toUpperCase();
+}
+
 function colorDistance(a: LibraryPhoto, b: LibraryPhoto): number {
   const cA = hexToRgbTuple(a.dominantColors[0] || '#808080');
   const cB = hexToRgbTuple(b.dominantColors[0] || '#808080');
@@ -47,7 +105,8 @@ function makeItem(
   zIndex = 1,
   fullBleedScope?: SpreadPhotoItem['fullBleedScope'],
   cssClass?: string,
-  cropOverride?: CropState
+  cropOverride?: CropState,
+  frameOverride?: SpreadPhotoItem['frameOverride']
 ): SpreadPhotoItem {
   const overrideCrop = cropOverride ?? project.photoOverrides[photo.id]?.crop;
   return {
@@ -62,6 +121,7 @@ function makeItem(
     crop: overrideCrop ? { ...overrideCrop } : { ...DEFAULT_CROP },
     fullBleed,
     fullBleedScope: fullBleed ? fullBleedScope : undefined,
+    frameOverride,
     cssClass,
   };
 }
@@ -198,7 +258,15 @@ export function generateChronologicalFolderBook(
     throw new Error('Select at least one online photograph before generating a layout.');
   }
 
-  const groups = groupByFolderChronological(photos);
+  // Guarantee each photo appears in only ONE place across the chronological book
+  const seenPhotoIds = new Set<string>();
+  const uniquePhotos = photos.filter((p) => {
+    if (seenPhotoIds.has(p.id)) return false;
+    seenPhotoIds.add(p.id);
+    return true;
+  });
+
+  const groups = groupByFolderChronological(uniquePhotos);
   const { widthMm, heightMm } = project.format;
   const spreadWMm = widthMm * 2;
   const {
@@ -215,64 +283,73 @@ export function generateChronologicalFolderBook(
     const list = group.items;
     let cursor = 0;
 
-    // Opening plate of the very first folder starts as a clean single-right plate
+    // Opening plate of the very first folder starts alone ONLY if explicitly Fav/Spread or 1-photo folder
     if (groupIdx === 0 && list.length > 0) {
-      const opener = list[cursor++];
-      const isSpreadHero = opener.priority === 'hero' && allowDoublePageSpreads;
-      if (isSpreadHero) {
-        // If user marked the very first image as Spreads, give it a full 2-page opening spread
-        const rect = allowFullBleed
-          ? { x: 0, y: 0, w: 100, h: 100 }
-          : fitRectInBox(opener, project, 12, 10, 76, 80, spreadWMm, heightMm, 'center');
-        spreads.push({
-          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
-          index: spreads.length,
-          kind: 'spread',
-          title: `${group.folder} · Opening Spread`,
-          chapter: group.folder,
-          editorialRationale: 'Opening 2-page spread anchored by a Spreads-prioritised photograph.',
-          items: [
-            makeItem(
-              opener,
-              project,
-              rect.x,
-              rect.y,
-              rect.w,
-              rect.h,
-              allowFullBleed,
-              1,
-              allowFullBleed ? 'spread' : undefined
-            ),
-          ],
-        });
-      } else {
-        const useBleed = allowFullBleed && opener.favourite;
-        const rect = useBleed
-          ? { x: 0, y: 0, w: 100, h: 100 }
-          : fitRectInBox(opener, project, 11, 11, 78, 78, widthMm, heightMm, 'center');
-        spreads.push({
-          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
-          index: spreads.length,
-          kind: 'single-right',
-          title: `${group.folder} · Opening Plate`,
-          chapter: group.folder,
-          editorialRationale: opener.favourite
-            ? 'Opening solo page featuring a Favourite photograph.'
-            : 'Opening plate introducing the first folder chronologically.',
-          items: [
-            makeItem(
-              opener,
-              project,
-              rect.x,
-              rect.y,
-              rect.w,
-              rect.h,
-              useBleed,
-              1,
-              useBleed ? 'single-page' : undefined
-            ),
-          ],
-        });
+      const opener = list[0];
+      const isExplicitSolo =
+        opener.priority === 'hero' ||
+        opener.favourite ||
+        opener.priority === 'favourite' ||
+        preferSinglePhotoPages ||
+        list.length === 1;
+
+      if (isExplicitSolo) {
+        cursor++;
+        const isSpreadHero = opener.priority === 'hero' && allowDoublePageSpreads;
+        if (isSpreadHero) {
+          const rect = allowFullBleed
+            ? { x: 0, y: 0, w: 100, h: 100 }
+            : fitRectInBox(opener, project, 12, 10, 76, 80, spreadWMm, heightMm, 'center');
+          spreads.push({
+            id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+            index: spreads.length,
+            kind: 'spread',
+            title: `${group.folder} · Opening Spread`,
+            chapter: group.folder,
+            editorialRationale: 'Opening 2-page spread anchored by a Spreads-prioritised photograph.',
+            items: [
+              makeItem(
+                opener,
+                project,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                allowFullBleed,
+                1,
+                allowFullBleed ? 'spread' : undefined
+              ),
+            ],
+          });
+        } else {
+          const useBleed = allowFullBleed && opener.favourite;
+          const rect = useBleed
+            ? { x: 0, y: 0, w: 100, h: 100 }
+            : fitRectInBox(opener, project, 11, 11, 78, 78, widthMm, heightMm, 'center');
+          spreads.push({
+            id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+            index: spreads.length,
+            kind: 'single-right',
+            title: `${group.folder} · Opening Plate`,
+            chapter: group.folder,
+            editorialRationale: opener.favourite
+              ? 'Opening solo page featuring a Favourite photograph.'
+              : 'Opening plate introducing the first folder chronologically.',
+            items: [
+              makeItem(
+                opener,
+                project,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                useBleed,
+                1,
+                useBleed ? 'single-page' : undefined
+              ),
+            ],
+          });
+        }
       }
     }
 
@@ -397,29 +474,47 @@ export function generateChronologicalFolderBook(
       }
 
       // Case 4: Standard 2-page spread inside this folder
+      // Avoid stranding a single non-Fav photo alone at the end: if remaining === 3 or 5, group the tail cleanly
+      const forceGroupTail =
+        !currentFav &&
+        !nextFav &&
+        !preferSinglePhotoPages &&
+        maxPhotosPerPage >= 2 &&
+        remaining === 3;
+
       const allowMulti =
         !currentFav &&
         !nextFav &&
         !preferSinglePhotoPages &&
         maxPhotosPerPage >= 2 &&
         remaining >= 3 &&
-        localStep % 3 !== 0;
+        (forceGroupTail || localStep % 3 !== 0);
 
-      const desiredMulti =
+      let desiredMulti =
         maxPhotosPerPage >= 4
           ? localStep % 4 === 3
             ? 5
             : 4
           : Math.min(4, maxPhotosPerPage + 1);
+      if (forceGroupTail) {
+        desiredMulti = 3;
+      }
 
       let batchCount = 2;
       if (allowMulti) {
-        // Never absorb a Favourite or Spreads photo into a multi-photo grid; let it keep its own solo/double showcase
         let safeCount = 2;
         for (let k = 2; k < Math.min(remaining, desiredMulti); k++) {
           const cand = list[cursor + k];
           if (cand.favourite || cand.priority === 'hero') break;
           safeCount = k + 1;
+        }
+        // Avoid leaving exactly 1 non-Fav/non-Hero photo stranded right after this batch
+        const afterBatch = remaining - safeCount;
+        if (afterBatch === 1 && safeCount < 5) {
+          const stray = list[cursor + safeCount];
+          if (stray && !stray.favourite && stray.priority !== 'hero') {
+            safeCount += 1;
+          }
         }
         batchCount = safeCount;
       }
@@ -461,26 +556,27 @@ export function generateChronologicalFolderBook(
               : 'Chronological facing diptych within folder.';
         }
       } else {
+        // Crisp tighter multi-photo spacing inside spreads
         const boxes =
           batch.length === 3
             ? [
-                { x: 5, y: 10, w: 40, h: 80 },
-                { x: 54, y: 10, w: 38, h: 37 },
-                { x: 60, y: 52, w: 32, h: 38 },
+                { x: 4, y: 8, w: 44.5, h: 84 },
+                { x: 51.5, y: 8, w: 44.5, h: 41 },
+                { x: 51.5, y: 51, w: 44.5, h: 41 },
               ]
             : batch.length === 4
             ? [
-                { x: 5, y: 10, w: 19, h: 38 },
-                { x: 26, y: 18, w: 19, h: 34 },
-                { x: 8, y: 54, w: 36, h: 36 },
-                { x: 55, y: 12, w: 39, h: 76 },
+                { x: 4, y: 8, w: 21.5, h: 41 },
+                { x: 27, y: 8, w: 21.5, h: 41 },
+                { x: 4, y: 51, w: 44.5, h: 41 },
+                { x: 51.5, y: 8, w: 44.5, h: 84 },
               ]
             : [
-                { x: 5, y: 10, w: 19, h: 37 },
-                { x: 26, y: 10, w: 19, h: 37 },
-                { x: 5, y: 52, w: 40, h: 38 },
-                { x: 55, y: 10, w: 39, h: 37 },
-                { x: 55, y: 52, w: 39, h: 38 },
+                { x: 4, y: 8, w: 21.5, h: 41 },
+                { x: 27, y: 8, w: 21.5, h: 41 },
+                { x: 4, y: 51, w: 44.5, h: 41 },
+                { x: 51.5, y: 8, w: 44.5, h: 41 },
+                { x: 51.5, y: 51, w: 44.5, h: 41 },
               ];
         batch.forEach((ph, idx) => {
           const b = boxes[idx] || boxes[boxes.length - 1];
@@ -702,11 +798,13 @@ export function generateCuratedSuggestions(
     .slice(0, 3);
 
   panoPool.forEach(({ ph, score }, idx) => {
-    // Ultra-wide ~3.2:1 to 3.8:1 crop band taken from the middle horizon of the image
-    const panoCropHeight = ph.aspectRatio >= 1.4 ? 0.38 : 0.30;
+    // True panoramic aspect ratio (~3.0:1 to 3.8:1) without squeezing or vertical mismatch
+    const srcRatio = ph.width / Math.max(1, ph.height);
+    const targetPanoRatio = Math.max(2.9, Math.min(3.8, Math.max(srcRatio * 2.1, 3.1)));
+    const panoCropHeight = Number(Math.max(0.18, Math.min(0.62, srcRatio / targetPanoRatio)).toFixed(3));
     const panoCrop: CropState = {
       x: 0,
-      y: Number(((1 - panoCropHeight) / 2).toFixed(2)),
+      y: Number(((1 - panoCropHeight) / 2).toFixed(3)),
       width: 1,
       height: panoCropHeight,
       aspectRatioPreset: 'free',
@@ -715,12 +813,12 @@ export function generateCuratedSuggestions(
       offsetX: 0,
       offsetY: 0,
     };
+    const croppedRatio = (ph.width * panoCrop.width) / Math.max(1, ph.height * panoCrop.height);
     const fullBleedBand = idx === 0;
     if (fullBleedBand) {
-      const croppedRatio = (ph.width * panoCrop.width) / Math.max(1, ph.height * panoCrop.height);
       const bandHMm = spreadWMm / Math.max(1, croppedRatio);
-      const bandHPct = Math.min(62, Math.max(24, (bandHMm / heightMm) * 100));
-      const bandYPct = (100 - bandHPct) / 2;
+      const bandHPct = Number(((bandHMm / heightMm) * 100).toFixed(2));
+      const bandYPct = Number(((100 - bandHPct) / 2).toFixed(2));
       addCandidate({
         id: `sug_${crypto.randomUUID().slice(0, 8)}`,
         category: 'panoramic-crop',
@@ -742,8 +840,7 @@ export function generateCuratedSuggestions(
         },
       });
     } else {
-      const r = fitRectInBox(ph, project, 6, 18, 88, 64, spreadWMm, heightMm, 'center', panoCrop);
-      const croppedRatio = (ph.width * panoCrop.width) / Math.max(1, ph.height * panoCrop.height);
+      const r = fitRectInBox(ph, project, 5, 16, 90, 68, spreadWMm, heightMm, 'center', panoCrop);
       addCandidate({
         id: `sug_${crypto.randomUUID().slice(0, 8)}`,
         category: 'panoramic-crop',
@@ -817,15 +914,15 @@ export function generateCuratedSuggestions(
       }
     }
 
-    // Collage with LOTS of small pictures (8–12 photos from same folder)
+    // Collage with LOTS of small pictures (8–12 photos from same folder) — tight gallery spacing
     if (list.length >= 8) {
       const batch = list.slice(0, Math.min(12, list.length));
-      const cols = batch.length >= 10 ? 4 : 4;
+      const cols = 4;
       const rows = Math.ceil(batch.length / cols);
-      const padX = 5;
-      const padY = 8;
-      const gapX = 2.2;
-      const gapY = 3.5;
+      const padX = 2.5;
+      const padY = 3.5;
+      const gapX = 0.7;
+      const gapY = 1.0;
       const cellW = (100 - padX * 2 - gapX * (cols - 1)) / cols;
       const cellH = (100 - padY * 2 - gapY * (rows - 1)) / rows;
 
@@ -968,6 +1065,242 @@ export function generateCuratedSuggestions(
       },
     });
     if (usedAsymIds.size >= 4) break;
+  }
+
+  // 1e. Color-Matched Page Backgrounds (tinted paper & deep grounds pulled from the images on the page)
+  const bgPicks = [...photos]
+    .map((ph) => {
+      const base = pickChromaticColor(ph.dominantColors);
+      const [r, g, b] = hexToRgbTuple(base);
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      let score = 56 + Math.min(28, sat * 0.35);
+      if (ph.favourite || ph.priority === 'hero') score += 10;
+      if (ph.width >= 1600) score += 6;
+      return { ph, base, sat, score: Math.round(score) };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  // Split facing-page tints on a 2-photo spread (each page tinted to match its own photo)
+  if (colorPairs.length > 0) {
+    const bestPair = [...colorPairs].sort((x, y) => y.score - x.score)[0];
+    const leftHex = pickChromaticColor(bestPair.a.dominantColors);
+    const rightHex = pickChromaticColor(bestPair.b.dominantColors);
+    const leftBg = makeSoftPageTint(leftHex);
+    const rightBg = makeSoftPageTint(rightHex);
+    const r1 = fitRectInBox(bestPair.a, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(bestPair.b, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'tinted-background',
+      title: `Color-Tinted Facing Pages · ${bestPair.a.filename} & ${bestPair.b.filename}`,
+      reason: `Left page tinted (${leftBg}) from ${bestPair.a.filename} and right page (${rightBg}) from ${bestPair.b.filename} so each frame sits on its own palette.`,
+      score: Math.min(96, bestPair.score + 4),
+      anchorFolder: bestPair.a.folderPath || 'Library Root',
+      anchorTimestamp: bestPair.a.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Color-Matched Facing Tints',
+        chapter: bestPair.a.folderPath || undefined,
+        editorialRationale: 'Facing pages subtly tinted to harmonize with each photo.',
+        leftPageOverrides: { backgroundColor: leftBg },
+        rightPageOverrides: { backgroundColor: rightBg },
+        items: [
+          makeItem(bestPair.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(bestPair.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+        ],
+      },
+    });
+  }
+
+  // Single-page soft color-tinted plate + 2-page rich color ground spread
+  if (bgPicks.length >= 1) {
+    const pSingle = bgPicks[0];
+    const softTint = makeSoftPageTint(pSingle.base);
+    const rSingle = fitRectInBox(pSingle.ph, project, 12, 12, 76, 76, widthMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'tinted-background',
+      title: `Color-Matched Single Page · ${pSingle.ph.filename}`,
+      reason: `Soft ${softTint} page background sampled directly from the photograph's dominant palette (${pSingle.base}) replaces stark white margins.`,
+      score: Math.min(95, pSingle.score),
+      anchorFolder: pSingle.ph.folderPath || 'Library Root',
+      anchorTimestamp: pSingle.ph.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'single-right',
+        title: `${pSingle.ph.folderPath || 'Page'} · Color-Tinted Plate`,
+        chapter: pSingle.ph.folderPath || undefined,
+        editorialRationale: 'Single-page plate on a paper tone sampled from the photograph.',
+        rightPageOverrides: { backgroundColor: softTint },
+        spreadOverrides: { backgroundColor: softTint },
+        items: [
+          makeItem(pSingle.ph, project, rSingle.x, rSingle.y, rSingle.w, rSingle.h, false, 1),
+        ],
+      },
+    });
+  }
+
+  if (bgPicks.length >= 2) {
+    const pairAnchor = bgPicks.find((x) => x.ph.id !== bgPicks[0].ph.id) || bgPicks[1];
+    const deepBg = makeDeepPageGround(pairAnchor.base);
+    const partner =
+      photos.find(
+        (q) =>
+          q.id !== pairAnchor.ph.id &&
+          (q.folderPath === pairAnchor.ph.folderPath || colorDistance(q, pairAnchor.ph) < 95)
+      ) || bgPicks[0].ph;
+    if (partner.id !== pairAnchor.ph.id) {
+      const r1 = fitRectInBox(pairAnchor.ph, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+      const r2 = fitRectInBox(partner, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+      addCandidate({
+        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+        category: 'tinted-background',
+        title: `Rich Toned Spread · ${pairAnchor.ph.filename} + ${partner.filename}`,
+        reason: `Deep atmospheric ${deepBg} page color blended from ${pairAnchor.ph.filename}'s shadow palette (${pairAnchor.base}) makes highlights pop.`,
+        score: Math.min(94, pairAnchor.score),
+        anchorFolder: pairAnchor.ph.folderPath || 'Library Root',
+        anchorTimestamp: pairAnchor.ph.sortTimestamp,
+        spread: {
+          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+          index: 0,
+          kind: 'spread',
+          title: 'Rich Toned Gallery Spread',
+          chapter: pairAnchor.ph.folderPath || undefined,
+          editorialRationale: 'Deep color-matched spread background derived from dominant image tones.',
+          spreadOverrides: { backgroundColor: deepBg },
+          items: [
+            makeItem(pairAnchor.ph, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+            makeItem(partner, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+          ],
+        },
+      });
+    }
+  }
+
+  // 1f. Image-Matched Photo Borders (crisp colored borders sampled from each photo on the page)
+  if (bgPicks.length >= 2) {
+    const pairA = bgPicks[0].ph;
+    const pairB =
+      photos.find(
+        (q) => q.id !== pairA.id && (q.folderPath === pairA.folderPath || colorDistance(q, pairA) < 90)
+      ) || bgPicks[1].ph;
+    const borderA = makeImageMatchedBorderColor(pairA);
+    const borderB = makeImageMatchedBorderColor(pairB);
+    const r1 = fitRectInBox(pairA, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(pairB, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'colored-border',
+      title: `Image-Matched Borders · ${pairA.filename} + ${pairB.filename}`,
+      reason: `Frames each photograph with a colored border sampled directly from its palette (${borderA} & ${borderB}).`,
+      score: Math.min(96, bgPicks[0].score + 2),
+      anchorFolder: pairA.folderPath || 'Library Root',
+      anchorTimestamp: pairA.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Palette-Bordered Diptych',
+        chapter: pairA.folderPath || undefined,
+        editorialRationale: 'Two-page diptych with colored borders extracted from each photo.',
+        items: [
+          makeItem(pairA, project, r1.x, r1.y, r1.w, r1.h, false, 1, undefined, undefined, undefined, {
+            enabled: true,
+            widthPx: 10,
+            color: borderA,
+            radiusPx: 0,
+          }),
+          makeItem(pairB, project, r2.x, r2.y, r2.w, r2.h, false, 2, undefined, undefined, undefined, {
+            enabled: true,
+            widthPx: 10,
+            color: borderB,
+            radiusPx: 0,
+          }),
+        ],
+      },
+    });
+  }
+
+  if (bgPicks.length >= 1) {
+    const soloPick = bgPicks.find((x, idx) => idx > 0 && x.ph.id !== bgPicks[0].ph.id) || bgPicks[0];
+    const borderCol = makeImageMatchedBorderColor(soloPick.ph);
+    const rSolo = fitRectInBox(soloPick.ph, project, 13, 13, 74, 74, widthMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'colored-border',
+      title: `Colored Frame Plate · ${soloPick.ph.filename}`,
+      reason: `A bold ${borderCol} frame pulled from ${soloPick.ph.filename}'s dominant colors turns the border into a deliberate graphic accent.`,
+      score: Math.min(94, soloPick.score),
+      anchorFolder: soloPick.ph.folderPath || 'Library Root',
+      anchorTimestamp: soloPick.ph.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'single-right',
+        title: `${soloPick.ph.folderPath || 'Page'} · Color-Bordered Plate`,
+        chapter: soloPick.ph.folderPath || undefined,
+        editorialRationale: 'Solo page accented with a frame color sampled from the image.',
+        items: [
+          makeItem(soloPick.ph, project, rSolo.x, rSolo.y, rSolo.w, rSolo.h, false, 1, undefined, undefined, undefined, {
+            enabled: true,
+            widthPx: 12,
+            color: borderCol,
+            radiusPx: 0,
+          }),
+        ],
+      },
+    });
+  }
+
+  if (bgPicks.length >= 3) {
+    const trio = bgPicks.slice(0, 3).map((x) => x.ph);
+    const rects = [
+      fitRectInBox(trio[0], project, 4, 12, 29, 76, spreadWMm, heightMm, 'center'),
+      fitRectInBox(trio[1], project, 35.5, 12, 29, 76, spreadWMm, heightMm, 'center'),
+      fitRectInBox(trio[2], project, 67, 12, 29, 76, spreadWMm, heightMm, 'center'),
+    ];
+    const colors = trio.map((ph) => makeImageMatchedBorderColor(ph));
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'colored-border',
+      title: `Color-Bordered Trio · ${trio[0].folderPath || trio[0].filename}`,
+      reason: `Three gallery prints across a spread, each framed with its own image-derived color (${colors.join(', ')}).`,
+      score: 91,
+      anchorFolder: trio[0].folderPath || 'Library Root',
+      anchorTimestamp: trio[0].sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Color-Bordered Trio Spread',
+        chapter: trio[0].folderPath || undefined,
+        editorialRationale: 'Triptych framed with individualized image-matched colored borders.',
+        items: trio.map((ph, idx) =>
+          makeItem(
+            ph,
+            project,
+            rects[idx].x,
+            rects[idx].y,
+            rects[idx].w,
+            rects[idx].h,
+            false,
+            idx + 1,
+            undefined,
+            undefined,
+            undefined,
+            {
+              enabled: true,
+              widthPx: 8,
+              color: colors[idx],
+              radiusPx: 0,
+            }
+          )
+        ),
+      },
+    });
   }
 
   // Pick top 2 Experimental spreads

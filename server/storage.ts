@@ -13,15 +13,30 @@ export const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 export const THUMBS_DIR = path.join(DATA_DIR, 'cache', 'thumbs');
 export const LIBRARY_FILE = path.join(DATA_DIR, 'library.json');
 
-export function getDownloadsAutosavePath(title: string): string {
-  const downloadsDir = path.join(os.homedir(), 'Downloads');
-  const slug =
+export function getDownloadsDir(): string {
+  if (process.env.VIBEBOOK_DOWNLOADS_DIR?.trim()) {
+    return path.resolve(process.env.VIBEBOOK_DOWNLOADS_DIR.trim());
+  }
+  return path.join(os.homedir(), 'Downloads');
+}
+
+function slugifyTitle(title: string): string {
+  return (
     title
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'vibebook';
-  return path.join(downloadsDir, `${slug}-autosave.json`);
+      .replace(/^-+|-+$/g, '') || 'vibebook'
+  );
+}
+
+export function getDownloadsAutosavePath(title: string): string {
+  return path.join(getDownloadsDir(), `${slugifyTitle(title)}-vibebook.json`);
+}
+
+export interface SavedBookBundle extends BookProject {
+  vibebookFileVersion?: number;
+  librarySnapshot?: LibraryDatabase;
 }
 
 export const DEFAULT_CROP: CropState = {
@@ -96,6 +111,16 @@ export function ensureDirectories(): void {
   fs.mkdirSync(THUMBS_DIR, { recursive: true });
 }
 
+function ensureDownloadsDirectory(): string | null {
+  try {
+    const dir = getDownloadsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
 function writeJsonAtomic(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -167,85 +192,294 @@ function normalizeLoadedProject(project: BookProject): BookProject {
   return project;
 }
 
-export function listProjects(): BookProject[] {
-  ensureDirectories();
-  const entries = fs.readdirSync(PROJECTS_DIR).filter((f) => f.endsWith('.json'));
-  const projects: BookProject[] = [];
-  for (const file of entries) {
-    try {
-      const raw = fs.readFileSync(path.join(PROJECTS_DIR, file), 'utf8');
-      projects.push(normalizeLoadedProject(JSON.parse(raw) as BookProject));
-    } catch {
-      // skip corrupt file
-    }
+function stripBundleToProject(bundle: SavedBookBundle, sourcePath?: string): BookProject {
+  const copy = { ...bundle } as Record<string, unknown>;
+  delete copy.librarySnapshot;
+  delete copy.vibebookFileVersion;
+  const proj = normalizeLoadedProject(copy as unknown as BookProject);
+  if (sourcePath) {
+    proj.autosavePath = sourcePath;
   }
-  projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return projects;
+  return proj;
 }
 
-export function loadProject(projectId: string): BookProject | null {
-  if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) return null;
-  const target = path.join(PROJECTS_DIR, `${projectId}.json`);
-  if (!fs.existsSync(target)) return null;
+function tryReadVibeBookFile(filePath: string): { bundle: SavedBookBundle; filePath: string } | null {
   try {
-    return normalizeLoadedProject(JSON.parse(fs.readFileSync(target, 'utf8')) as BookProject);
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > 80 * 1024 * 1024) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as SavedBookBundle;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.id !== 'string' ||
+      !/^[a-zA-Z0-9_-]+$/.test(parsed.id) ||
+      typeof parsed.title !== 'string' ||
+      !Array.isArray(parsed.spreads) ||
+      !parsed.format ||
+      typeof parsed.format.widthMm !== 'number'
+    ) {
+      return null;
+    }
+    return { bundle: parsed, filePath };
   } catch {
     return null;
   }
 }
 
-export function saveProject(project: BookProject): BookProject {
+function scanAllSavedBundles(): Array<{ bundle: SavedBookBundle; filePath: string }> {
+  const byId = new Map<string, { bundle: SavedBookBundle; filePath: string }>();
+
+  const consider = (entry: { bundle: SavedBookBundle; filePath: string }) => {
+    const existing = byId.get(entry.bundle.id);
+    if (!existing || (entry.bundle.updatedAt || '') > (existing.bundle.updatedAt || '')) {
+      byId.set(entry.bundle.id, entry);
+    }
+  };
+
+  // 1. Primary source: ALL VibeBook save files in the user's Downloads folder
+  const downloadsDir = ensureDownloadsDirectory();
+  if (downloadsDir && fs.existsSync(downloadsDir)) {
+    try {
+      const files = fs.readdirSync(downloadsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'));
+      for (const f of files) {
+        const parsed = tryReadVibeBookFile(path.join(downloadsDir, f));
+        if (parsed) consider(parsed);
+      }
+    } catch {
+      // ignore Downloads read issues
+    }
+  }
+
+  // 2. Migrate any legacy projects from data/projects/ into Downloads cleanly
+  ensureDirectories();
+  try {
+    const legacyFiles = fs.readdirSync(PROJECTS_DIR).filter((f) => f.endsWith('.json'));
+    for (const f of legacyFiles) {
+      const full = path.join(PROJECTS_DIR, f);
+      const parsed = tryReadVibeBookFile(full);
+      if (!parsed) continue;
+      if (!byId.has(parsed.bundle.id)) {
+        if (downloadsDir) {
+          const targetPath = resolveDownloadsTargetPath(parsed.bundle.title, parsed.bundle.id, downloadsDir);
+          const db = loadLibrary();
+          const hydrated: SavedBookBundle = {
+            ...stripBundleToProject(parsed.bundle, targetPath),
+            vibebookFileVersion: 2,
+            librarySnapshot: parsed.bundle.librarySnapshot ?? db,
+          };
+          writeJsonAtomic(targetPath, hydrated);
+          try {
+            fs.unlinkSync(full);
+          } catch {
+            // ignore cleanup
+          }
+          consider({ bundle: hydrated, filePath: targetPath });
+        } else {
+          consider(parsed);
+        }
+      } else if (downloadsDir) {
+        // Already in Downloads; remove duplicate copy in data/projects/
+        try {
+          fs.unlinkSync(full);
+        } catch {
+          // ignore cleanup
+        }
+      }
+    }
+  } catch {
+    // ignore legacy dir errors
+  }
+
+  return Array.from(byId.values()).sort((a, b) =>
+    (b.bundle.updatedAt || '').localeCompare(a.bundle.updatedAt || '')
+  );
+}
+
+function resolveDownloadsTargetPath(title: string, projectId: string, downloadsDir: string): string {
+  const baseSlug = slugifyTitle(title);
+  const candidate = path.join(downloadsDir, `${baseSlug}-vibebook.json`);
+  if (fs.existsSync(candidate)) {
+    const existing = tryReadVibeBookFile(candidate);
+    if (existing && existing.bundle.id !== projectId) {
+      return path.join(downloadsDir, `${baseSlug}-${projectId.slice(-4)}-vibebook.json`);
+    }
+  }
+  return candidate;
+}
+
+function cleanupOtherFilesForProject(projectId: string, keepFilePath: string, downloadsDir: string): void {
+  try {
+    const files = fs.readdirSync(downloadsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'));
+    for (const f of files) {
+      const full = path.join(downloadsDir, f);
+      if (path.resolve(full) === path.resolve(keepFilePath)) continue;
+      const parsed = tryReadVibeBookFile(full);
+      if (parsed && parsed.bundle.id === projectId) {
+        try {
+          fs.unlinkSync(full);
+        } catch {
+          // ignore cleanup
+        }
+      }
+    }
+  } catch {
+    // ignore cleanup
+  }
+  const legacyPath = path.join(PROJECTS_DIR, `${projectId}.json`);
+  if (path.resolve(legacyPath) !== path.resolve(keepFilePath) && fs.existsSync(legacyPath)) {
+    try {
+      fs.unlinkSync(legacyPath);
+    } catch {
+      // ignore cleanup
+    }
+  }
+}
+
+export function listProjects(): BookProject[] {
+  return scanAllSavedBundles().map(({ bundle, filePath }) => stripBundleToProject(bundle, filePath));
+}
+
+export function loadProjectBundle(projectId: string): { project: BookProject; librarySnapshot?: LibraryDatabase; filePath: string } | null {
+  if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) return null;
+  const hit = scanAllSavedBundles().find((x) => x.bundle.id === projectId);
+  if (!hit) return null;
+  return {
+    project: stripBundleToProject(hit.bundle, hit.filePath),
+    librarySnapshot: hit.bundle.librarySnapshot,
+    filePath: hit.filePath,
+  };
+}
+
+export function loadProject(projectId: string): BookProject | null {
+  const loaded = loadProjectBundle(projectId);
+  return loaded ? loaded.project : null;
+}
+
+export function saveProject(project: BookProject, overrideLibrary?: LibraryDatabase): BookProject {
   if (!/^[a-zA-Z0-9_-]+$/.test(project.id)) {
     throw new Error('Invalid project ID');
   }
   ensureDirectories();
-  const previous = loadProject(project.id);
-  const downloadsAutosavePath = getDownloadsAutosavePath(project.title);
+  const downloadsDir = ensureDownloadsDirectory();
+  const targetPath = downloadsDir
+    ? resolveDownloadsTargetPath(project.title, project.id, downloadsDir)
+    : path.join(PROJECTS_DIR, `${project.id}.json`);
 
+  const currentDb = overrideLibrary ?? loadLibrary();
+  const isCurrentDbEmpty =
+    currentDb.rootFolders.length === 0 && Object.keys(currentDb.photos).length === 0;
+  const existingSnapshot = !overrideLibrary && isCurrentDbEmpty
+    ? loadProjectBundle(project.id)?.librarySnapshot
+    : undefined;
+  const librarySnapshot = existingSnapshot ?? currentDb;
+
+  const cleanProject = stripBundleToProject(project);
   const updated: BookProject = {
-    ...project,
-    autosavePath: downloadsAutosavePath,
+    ...cleanProject,
+    autosavePath: targetPath,
     updatedAt: new Date().toISOString(),
   };
 
-  writeJsonAtomic(path.join(PROJECTS_DIR, `${updated.id}.json`), updated);
+  const singleFileBundle: SavedBookBundle = {
+    ...updated,
+    vibebookFileVersion: 2,
+    librarySnapshot,
+  };
 
-  try {
-    const downloadsDir = path.dirname(downloadsAutosavePath);
-    fs.mkdirSync(downloadsDir, { recursive: true });
-    if (
-      previous?.autosavePath &&
-      previous.autosavePath !== downloadsAutosavePath &&
-      fs.existsSync(previous.autosavePath)
-    ) {
-      try {
-        fs.unlinkSync(previous.autosavePath);
-      } catch {
-        // ignore old autosave cleanup errors
-      }
-    }
-    writeJsonAtomic(downloadsAutosavePath, updated);
-  } catch {
-    // Non-fatal if home Downloads directory is unavailable
+  writeJsonAtomic(targetPath, singleFileBundle);
+
+  if (downloadsDir) {
+    cleanupOtherFilesForProject(updated.id, targetPath, downloadsDir);
   }
 
   return updated;
 }
 
-export function deleteProject(projectId: string): boolean {
-  if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) return false;
-  const existing = loadProject(projectId);
-  const target = path.join(PROJECTS_DIR, `${projectId}.json`);
-  if (!fs.existsSync(target)) return false;
-  fs.unlinkSync(target);
-  if (existing?.autosavePath && fs.existsSync(existing.autosavePath)) {
+export function syncLibrarySnapshotToSavedProjects(db: LibraryDatabase): void {
+  const downloadsDir = ensureDownloadsDirectory();
+  if (!downloadsDir) return;
+  for (const { bundle, filePath } of scanAllSavedBundles()) {
     try {
-      fs.unlinkSync(existing.autosavePath);
+      const updatedBundle: SavedBookBundle = {
+        ...bundle,
+        vibebookFileVersion: 2,
+        librarySnapshot: db,
+      };
+      writeJsonAtomic(filePath, updatedBundle);
     } catch {
-      // ignore cleanup error
+      // ignore non-fatal background sync failures
     }
   }
-  return true;
+}
+
+export function activateProjectFromDownloads(projectId: string): {
+  project: BookProject;
+  library: LibraryDatabase;
+} | null {
+  const loaded = loadProjectBundle(projectId);
+  if (!loaded) return null;
+
+  const db = loadLibrary();
+  const snap = loaded.librarySnapshot;
+  let dbChanged = false;
+
+  if (snap) {
+    const existingRootIds = new Set(db.rootFolders.map((r) => r.id));
+    const existingRootPaths = new Set(db.rootFolders.map((r) => path.resolve(r.path)));
+    for (const root of snap.rootFolders || []) {
+      if (!existingRootIds.has(root.id) && !existingRootPaths.has(path.resolve(root.path))) {
+        db.rootFolders.push(root);
+        existingRootIds.add(root.id);
+        existingRootPaths.add(path.resolve(root.path));
+        dbChanged = true;
+      }
+    }
+
+    const dbWasEmpty = Object.keys(db.photos).length === 0;
+    for (const [photoId, snapPhoto] of Object.entries(snap.photos || {})) {
+      if (!db.photos[photoId]) {
+        db.photos[photoId] = snapPhoto;
+        dbChanged = true;
+      } else if (dbWasEmpty) {
+        db.photos[photoId] = snapPhoto;
+        dbChanged = true;
+      }
+    }
+  }
+
+  if (dbChanged) {
+    saveLibrary(db);
+  }
+
+  return { project: loaded.project, library: db };
+}
+
+export function deleteProject(projectId: string): boolean {
+  if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) return false;
+  let removed = false;
+  const downloadsDir = ensureDownloadsDirectory();
+  if (downloadsDir && fs.existsSync(downloadsDir)) {
+    try {
+      const files = fs.readdirSync(downloadsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'));
+      for (const f of files) {
+        const full = path.join(downloadsDir, f);
+        const parsed = tryReadVibeBookFile(full);
+        if (parsed && parsed.bundle.id === projectId) {
+          fs.unlinkSync(full);
+          removed = true;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const legacyTarget = path.join(PROJECTS_DIR, `${projectId}.json`);
+  if (fs.existsSync(legacyTarget)) {
+    fs.unlinkSync(legacyTarget);
+    removed = true;
+  }
+  return removed;
 }
 
 export function createDefaultProject(title = 'Untitled VibeBook', selectedPhotoIds: string[] = []): BookProject {

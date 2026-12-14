@@ -23,6 +23,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import type {
+  BlurredBackgroundEffect,
   BookProject,
   BookSpread,
   CropState,
@@ -32,6 +33,11 @@ import type {
   VisualStylePreset,
 } from '../types/studio';
 import { scopeBookCss } from '../lib/cssScoper';
+import {
+  DEFAULT_BLUR_SETTINGS,
+  getBlurredBgImgStyle,
+  getNoiseOverlayStyle,
+} from '../lib/blurBackground';
 
 interface BookStudioViewProps {
   project: BookProject;
@@ -211,7 +217,9 @@ function computeCroppedImgLayout(
   const ch = Math.max(0.01, Math.min(1 - cy, crop.height ?? 1));
   const scale = Math.max(1, crop.scale || 1);
 
-  const cropRatio = (photo.width * cw) / Math.max(1, photo.height * ch);
+  const isCropRot90 = Math.abs(crop.rotation || 0) % 180 === 90;
+  const rawCropRatio = (photo.width * cw) / Math.max(1, photo.height * ch);
+  const cropRatio = isCropRot90 ? 1 / Math.max(0.01, rawCropRatio) : rawCropRatio;
 
   let cropBoxW = 100 * scale;
   let cropBoxH = 100 * scale;
@@ -238,6 +246,7 @@ function computeCroppedImgLayout(
     height: `${imgH}%`,
     maxWidth: 'none',
     maxHeight: 'none',
+    objectFit: 'cover',
     transform: crop.rotation ? `rotate(${crop.rotation}deg)` : undefined,
     transformOrigin: 'center center',
   };
@@ -1738,6 +1747,29 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                           />
                         )}
 
+                        {shouldMountImages &&
+                          sp.blurredBackground?.enabled &&
+                          photosMap[sp.blurredBackground.photoId] && (
+                            <div className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
+                              <img
+                                src={
+                                  isSpActive
+                                    ? `/api/media/original/${sp.blurredBackground.photoId}`
+                                    : `/api/media/thumb/${sp.blurredBackground.photoId}`
+                                }
+                                alt=""
+                                draggable={false}
+                                style={getBlurredBgImgStyle(sp.blurredBackground, 1)}
+                              />
+                              {sp.blurredBackground.noiseAmount > 0 && (
+                                <div
+                                  className="absolute inset-0"
+                                  style={getNoiseOverlayStyle(sp.blurredBackground, 1)}
+                                />
+                              )}
+                            </div>
+                          )}
+
                         {showGuides && (
                           <div className="pointer-events-none absolute inset-0 z-30">
                             <div
@@ -1837,7 +1869,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                     top: `${item.yPct}%`,
                                     width: `${item.wPct}%`,
                                     height: `${item.hPct}%`,
-                                    zIndex: item.zIndex,
+                                    zIndex: Math.max(2, item.zIndex),
                                     transform: item.rotationDeg
                                       ? `rotate(${item.rotationDeg}deg)`
                                       : undefined,
@@ -2638,6 +2670,134 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                 </div>
               )}
             </div>
+
+            {(activeSpread.blurredBackground?.enabled || activeSpread.items.length > 0) && (() => {
+              const bg = activeSpread.blurredBackground;
+              const fallbackPhotoId = bg?.photoId || activeSpread.items[0]?.photoId || '';
+              const currentBg: BlurredBackgroundEffect = bg ?? {
+                enabled: false,
+                photoId: fallbackPhotoId,
+                blurAmount: DEFAULT_BLUR_SETTINGS.blurAmount,
+                noiseAmount: DEFAULT_BLUR_SETTINGS.noiseAmount,
+                noiseScale: DEFAULT_BLUR_SETTINGS.noiseScale,
+                saturation: DEFAULT_BLUR_SETTINGS.saturation,
+              };
+              const updateBlurBg = (patch: Partial<BlurredBackgroundEffect>) => {
+                updateSpread(activeSpread.id, (sp) => ({
+                  ...sp,
+                  manuallyEdited: true,
+                  blurredBackground: {
+                    ...currentBg,
+                    photoId: currentBg.photoId || fallbackPhotoId,
+                    ...patch,
+                  },
+                }));
+              };
+
+              return (
+                <div className="space-y-2.5 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3">
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-[#111113]">
+                    <span>Blurred Photo Background</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(currentBg.enabled)}
+                      onChange={(e) =>
+                        updateBlurBg({
+                          enabled: e.target.checked,
+                          photoId: currentBg.photoId || fallbackPhotoId,
+                        })
+                      }
+                      className="h-3.5 w-3.5 accent-[#2563EB]"
+                    />
+                  </label>
+
+                  {currentBg.enabled && (
+                    <div className="space-y-2.5 border-t border-[#E4E4E7] pt-2.5">
+                      {activeSpread.items.length > 1 && (
+                        <div>
+                          <label className="text-[11px] text-[#52525B]">Source Photo</label>
+                          <select
+                            value={currentBg.photoId}
+                            onChange={(e) => updateBlurBg({ photoId: e.target.value })}
+                            className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 text-[11px] text-[#111113]"
+                          >
+                            {activeSpread.items.map((it, idx) => (
+                              <option key={it.id} value={it.photoId}>
+                                {idx + 1}. {photosMap[it.photoId]?.filename || it.photoId}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="flex justify-between text-[11px] text-[#52525B]">
+                          <span>Blur Amount</span>
+                          <span className="font-mono tabular-nums">{currentBg.blurAmount}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          step={1}
+                          value={currentBg.blurAmount}
+                          onChange={(e) => updateBlurBg({ blurAmount: Number(e.target.value) })}
+                          className="mt-1 w-full accent-[#2563EB]"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] text-[#52525B]">
+                          <span>Noise Amount</span>
+                          <span className="font-mono tabular-nums">{currentBg.noiseAmount}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={currentBg.noiseAmount}
+                          onChange={(e) => updateBlurBg({ noiseAmount: Number(e.target.value) })}
+                          className="mt-1 w-full accent-[#2563EB]"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] text-[#52525B]">
+                          <span>Noise Scale</span>
+                          <span className="font-mono tabular-nums">{currentBg.noiseScale.toFixed(1)}×</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={4}
+                          step={0.1}
+                          value={currentBg.noiseScale}
+                          onChange={(e) => updateBlurBg({ noiseScale: Number(e.target.value) })}
+                          className="mt-1 w-full accent-[#2563EB]"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] text-[#52525B]">
+                          <span>Saturation</span>
+                          <span className="font-mono tabular-nums">{currentBg.saturation}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={200}
+                          step={1}
+                          value={currentBg.saturation}
+                          onChange={(e) => updateBlurBg({ saturation: Number(e.target.value) })}
+                          className="mt-1 w-full accent-[#2563EB]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="space-y-3 border-b border-[#E4E4E7] pb-5">

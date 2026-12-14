@@ -15,16 +15,19 @@ import type {
 import {
   DEFAULT_BOOK_CSS,
   THUMBS_DIR,
+  activateProjectFromDownloads,
   createDefaultProject,
   deleteProject,
   ensureDirectories,
+  getDownloadsDir,
   listProjects,
   loadLibrary,
   loadProject,
   saveLibrary,
   saveProject,
+  syncLibrarySnapshotToSavedProjects,
 } from './server/storage.ts';
-import { scanRootFolder } from './server/scanner.ts';
+import { findLibraryDuplicates, scanRootFolder } from './server/scanner.ts';
 import { generateBookLayoutProposal } from './server/layout-engine.ts';
 import { generateProjectPdf, validateProjectForPrint } from './server/pdf-exporter.ts';
 
@@ -103,6 +106,11 @@ async function startServer(): Promise<void> {
     res.json(db);
   });
 
+  app.get('/api/library/duplicates', (_req, res) => {
+    const db = loadLibrary();
+    res.json(findLibraryDuplicates(db));
+  });
+
   app.post('/api/library/roots', async (req, res) => {
     try {
       const rawPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
@@ -136,6 +144,7 @@ async function startServer(): Promise<void> {
       saveLibrary(db);
 
       const summary = await scanRootFolder(rootId);
+      syncLibrarySnapshotToSavedProjects(summary.library);
       res.json(summary);
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -145,6 +154,7 @@ async function startServer(): Promise<void> {
   app.post('/api/library/roots/:rootId/scan', async (req, res) => {
     try {
       const summary = await scanRootFolder(req.params.rootId);
+      syncLibrarySnapshotToSavedProjects(summary.library);
       res.json(summary);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -161,6 +171,7 @@ async function startServer(): Promise<void> {
       }
     }
     saveLibrary(db);
+    syncLibrarySnapshotToSavedProjects(db);
     res.json(db);
   });
 
@@ -193,6 +204,7 @@ async function startServer(): Promise<void> {
     }
 
     saveLibrary(db);
+    syncLibrarySnapshotToSavedProjects(db);
     res.json(photo);
   });
 
@@ -209,6 +221,7 @@ async function startServer(): Promise<void> {
       if (action === 'remove') {
         delete db.photos[photo.id];
         saveLibrary(db);
+        syncLibrarySnapshotToSavedProjects(db);
         res.json({ removed: true, library: db });
         return;
       }
@@ -246,6 +259,7 @@ async function startServer(): Promise<void> {
         await scanRootFolder(matchedRoot.id);
       }
       const refreshed = loadLibrary();
+      syncLibrarySnapshotToSavedProjects(refreshed);
       res.json({ photo: refreshed.photos[photo.id], library: refreshed });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -289,9 +303,13 @@ async function startServer(): Promise<void> {
     res.sendFile(resolved);
   });
 
-  // Book Projects CRUD
+  // Book Projects CRUD (backed directly by single save files in Downloads)
   app.get('/api/projects', (_req, res) => {
-    res.json({ projects: listProjects(), defaultCss: DEFAULT_BOOK_CSS });
+    res.json({
+      projects: listProjects(),
+      defaultCss: DEFAULT_BOOK_CSS,
+      downloadsDir: getDownloadsDir(),
+    });
   });
 
   app.post('/api/projects', (req, res) => {
@@ -302,8 +320,17 @@ async function startServer(): Promise<void> {
       ? req.body.selectedPhotoIds
       : [];
     const project = createDefaultProject(title, selectedPhotoIds);
-    saveProject(project);
-    res.json(project);
+    const saved = saveProject(project);
+    res.json(saved);
+  });
+
+  app.post('/api/projects/:id/activate', (req, res) => {
+    const activated = activateProjectFromDownloads(req.params.id);
+    if (!activated) {
+      res.status(404).json({ error: 'Save file not found in Downloads.' });
+      return;
+    }
+    res.json(activated);
   });
 
   app.get('/api/projects/:id', (req, res) => {
