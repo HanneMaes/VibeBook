@@ -225,6 +225,7 @@ export type HighlightCategory =
   | 'full-bleed-double'
   | 'full-bleed-single'
   | 'panoramic-crop'
+  | 'blurred-background'
   | 'tinted-background'
   | 'colored-border'
   | 'color-relationships'

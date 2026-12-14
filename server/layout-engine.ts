@@ -1360,6 +1360,46 @@ export function generateCuratedSuggestions(
     }
   }
 
+  // 1g. Blurred Twin Backgrounds for all Favourites (1-page) & Spread-marked (2-page) photos
+  const blurTargets = photos.filter(
+    (ph) => ph.priority === 'hero' || ph.priority === 'favourite' || ph.favourite
+  );
+  for (const ph of blurTargets) {
+    const isHero = ph.priority === 'hero';
+    const targetW = isHero ? spreadWMm : widthMm;
+    const rect = isHero
+      ? fitRectInBox(ph, project, 11, 11, 78, 78, targetW, heightMm, 'center')
+      : fitRectInBox(ph, project, 13, 13, 74, 74, targetW, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'blurred-background',
+      title: `${ph.filename} — Blurred Twin Background`,
+      reason: isHero
+        ? '2-page spread photo centered over a softly blurred full-bleed background of the same image.'
+        : 'Favourite solo plate centered over a softly blurred full-bleed background of the same image.',
+      score: isHero ? 95 : 92,
+      anchorFolder: ph.folderPath || 'Library Root',
+      anchorTimestamp: ph.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: isHero ? 'spread' : 'single-right',
+        title: `${ph.filename} · Blurred Background`,
+        chapter: ph.folderPath || undefined,
+        editorialRationale: 'Centered frame over a blurred duplicate of itself.',
+        blurredBackground: {
+          enabled: true,
+          photoId: ph.id,
+          blurAmount: 28,
+          noiseAmount: 22,
+          noiseScale: 1.4,
+          saturation: 110,
+        },
+        items: [makeItem(ph, project, rect.x, rect.y, rect.w, rect.h, false, 2)],
+      },
+    });
+  }
+
   return candidates.sort((a, b) => b.score - a.score);
 }
 

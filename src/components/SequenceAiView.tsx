@@ -19,6 +19,13 @@ import type {
   LayoutSuggestion,
   LibraryPhoto,
 } from '../types/studio';
+import {
+  DEFAULT_BLUR_SETTINGS,
+  fitCenteredItemRect,
+  getBlurredBgImgStyle,
+  getDefaultItemCrop,
+  getNoiseOverlayStyle,
+} from '../lib/blurBackground';
 
 interface SequenceAiViewProps {
   project: BookProject;
@@ -89,6 +96,10 @@ const CATEGORY_META: Record<
   'panoramic-crop': {
     label: 'Extreme Crops & Panoramas',
     shortLabel: 'Panoramas',
+  },
+  'blurred-background': {
+    label: 'Blurred Backgrounds',
+    shortLabel: 'Blurred Bg',
   },
   'tinted-background': {
     label: 'Color-Matched Page Backgrounds',
@@ -189,6 +200,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     baseProject: BookProject;
   } | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<'all' | HighlightCategory>('all');
+  const [blurSliderPx, setBlurSliderPx] = useState<number>(DEFAULT_BLUR_SETTINGS.blurAmount);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
   const [lastBuiltCount, setLastBuiltCount] = useState<number | null>(null);
 
@@ -201,7 +213,77 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
       : Object.values(photosMap).filter((p) => p.status === 'online').length;
 
   const baseProposal = project.proposals[0] || null;
-  const suggestions = project.suggestions || [];
+  const liveBlurSuggestions = useMemo<LayoutSuggestion[]>(() => {
+    const marked = Object.values(photosMap)
+      .filter(
+        (p) =>
+          p.status === 'online' &&
+          (p.priority === 'hero' || p.priority === 'favourite' || p.favourite)
+      )
+      .sort((a, b) => {
+        const fCmp = a.folderPath.localeCompare(b.folderPath);
+        if (fCmp !== 0) return fCmp;
+        return a.sortTimestamp.localeCompare(b.sortTimestamp);
+      });
+
+    return marked.map((ph) => {
+      const isHero = ph.priority === 'hero';
+      const spWMm = isHero ? project.format.widthMm * 2 : project.format.widthMm;
+      const spHMm = project.format.heightMm;
+      const crop = getDefaultItemCrop(project, ph.id);
+      const rect = isHero
+        ? fitCenteredItemRect(ph, crop, 11, 11, 78, 78, spWMm, spHMm)
+        : fitCenteredItemRect(ph, crop, 13, 13, 74, 74, spWMm, spHMm);
+
+      return {
+        id: `sug_blur_${ph.id}`,
+        category: 'blurred-background',
+        title: `${ph.filename} — Blurred Twin Background`,
+        reason: isHero
+          ? '2-page spread photo centered over a softly blurred background of the same photograph.'
+          : 'Favourite solo plate centered over a softly blurred background of the same photograph.',
+        score: isHero ? 95 : 92,
+        anchorFolder: ph.folderPath || 'Library Root',
+        anchorTimestamp: ph.sortTimestamp,
+        spread: {
+          id: `sp_blur_${ph.id}`,
+          index: 0,
+          kind: isHero ? 'spread' : 'single-right',
+          title: `${ph.filename} · Blurred Background`,
+          chapter: ph.folderPath || undefined,
+          editorialRationale: 'Centered frame over a blurred duplicate of itself.',
+          manuallyEdited: true,
+          blurredBackground: {
+            enabled: true,
+            photoId: ph.id,
+            blurAmount: blurSliderPx,
+            noiseAmount: DEFAULT_BLUR_SETTINGS.noiseAmount,
+            noiseScale: DEFAULT_BLUR_SETTINGS.noiseScale,
+            saturation: DEFAULT_BLUR_SETTINGS.saturation,
+          },
+          items: [
+            {
+              id: `it_blur_${ph.id}`,
+              photoId: ph.id,
+              ...rect,
+              zIndex: 2,
+              rotationDeg: 0,
+              crop,
+              fullBleed: false,
+            },
+          ],
+        },
+      };
+    });
+  }, [photosMap, project, blurSliderPx]);
+
+  const suggestions = useMemo(() => {
+    const base = (project.suggestions || []).filter(
+      (s) => s.category !== 'blurred-background'
+    );
+    return [...base, ...liveBlurSuggestions];
+  }, [project.suggestions, liveBlurSuggestions]);
+
   const manualSpreads = project.spreads.filter((sp) => sp.manuallyEdited || sp.locked);
 
   const filteredSuggestions = useMemo(() => {
@@ -295,7 +377,15 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
       result.push(fresh);
     }
     const nextSpreads = result.map((s, i) => ({ ...s, index: i }));
-    onUpdateProject({ ...project, spreads: nextSpreads });
+    const nextSelected = new Set(project.selectedPhotoIds);
+    for (const it of fresh.items) {
+      nextSelected.add(it.photoId);
+    }
+    onUpdateProject({
+      ...project,
+      selectedPhotoIds: Array.from(nextSelected),
+      spreads: nextSpreads,
+    });
     setJustAddedId(sug.id);
     window.setTimeout(() => {
       setJustAddedId((curr) => (curr === sug.id ? null : curr));
@@ -662,7 +752,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 Best Suggestions ({suggestions.length})
               </h3>
               <p className="text-xs text-[#52525B]">
-                Special spread ideas found in your photos (full-bleed pages, panoramas, color-matched page backgrounds, image-matched photo borders, pairings, and collages). Click <strong>Add Spread to Book</strong> on any idea you want to include.
+                Special spread ideas found in your photos (full-bleed pages, panoramas, blurred backgrounds for Favourites &amp; Spreads, color-matched page backgrounds, image-matched photo borders, pairings, and collages). Click <strong>Add Spread to Book</strong> on any idea you want to include.
               </p>
             </div>
 
@@ -699,6 +789,34 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               })}
             </div>
 
+            {(categoryFilter === 'blurred-background' ||
+              filteredSuggestions.some((s) => s.category === 'blurred-background')) &&
+              liveBlurSuggestions.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E4E4E7] bg-white px-5 py-3.5">
+                  <div className="text-xs text-[#52525B]">
+                    <span className="font-semibold text-[#111113]">
+                      Blurred Background Strength:
+                    </span>{' '}
+                    Applies live to all Favourite &amp; 2-Page Spread blur suggestions (noise &amp; saturation can also be fine-tuned in <strong>3. Edit Pages</strong>).
+                  </div>
+                  <label className="flex items-center gap-3 text-xs font-medium text-[#111113] shrink-0">
+                    <span>Blur</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={80}
+                      step={1}
+                      value={blurSliderPx}
+                      onChange={(e) => setBlurSliderPx(Number(e.target.value))}
+                      className="w-44 accent-[#2563EB]"
+                    />
+                    <span className="w-11 font-mono text-xs text-[#2563EB] tabular-nums">
+                      {blurSliderPx}px
+                    </span>
+                  </label>
+                </div>
+              )}
+
             {/* Full-Width Suggestion Cards */}
             <div className="space-y-6">
               {filteredSuggestions.map((sug) => {
@@ -718,6 +836,10 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                     ? '1-Page Full Bleed'
                     : sug.category === 'panoramic-crop'
                     ? 'Ultra-Wide Panorama Crop'
+                    : sug.category === 'blurred-background'
+                    ? isSpread
+                      ? '2-Page Blurred Twin'
+                      : '1-Page Blurred Twin'
                     : sug.category === 'tinted-background'
                     ? isSpread
                       ? '2-Page Tinted Ground'
@@ -779,6 +901,22 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                             style={{ backgroundColor: spRightBg }}
                           />
                         )}
+                        {sp.blurredBackground?.enabled &&
+                          photosMap[sp.blurredBackground.photoId] && (
+                            <div className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
+                              <img
+                                src={`/api/media/thumb/${sp.blurredBackground.photoId}`}
+                                alt=""
+                                style={getBlurredBgImgStyle(sp.blurredBackground, 0.72)}
+                              />
+                              {sp.blurredBackground.noiseAmount > 0 && (
+                                <div
+                                  className="absolute inset-0"
+                                  style={getNoiseOverlayStyle(sp.blurredBackground, 0.72)}
+                                />
+                              )}
+                            </div>
+                          )}
                         {sp.items.map((item) => {
                           const photo = photosMap[item.photoId];
                           const cropStyle = computeSuggestionCropStyle(
@@ -802,13 +940,17 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                           return (
                             <div
                               key={item.id}
-                              className="absolute"
+                              className={`absolute ${
+                                sp.blurredBackground?.enabled
+                                  ? 'shadow-[0_10px_28px_rgba(0,0,0,0.3)] ring-1 ring-white/25'
+                                  : ''
+                              }`}
                               style={{
                                 left: `${item.xPct}%`,
                                 top: `${item.yPct}%`,
                                 width: `${item.wPct}%`,
                                 height: `${item.hPct}%`,
-                                zIndex: item.zIndex,
+                                zIndex: Math.max(2, item.zIndex),
                                 borderStyle: frameEnabled ? 'solid' : 'none',
                                 borderWidth: frameEnabled ? `${frameWidthPx}px` : 0,
                                 borderColor: frameColor,
