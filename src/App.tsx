@@ -22,7 +22,7 @@ import { CropModal } from './components/CropModal';
 
 type WorkspaceTab = 'archive' | 'sequence' | 'studio' | 'print' | 'features';
 
-const APP_VERSION = 'v0.23';
+const APP_VERSION = 'v0.24';
 
 const HEADER_PALETTE = [
   'bg-[#DBEAFE] border-[#93C5FD]', // Crisp Sky Blue

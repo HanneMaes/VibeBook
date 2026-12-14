@@ -58,11 +58,22 @@ function isInsideRoot(targetPath: string, rootPaths: string[]): boolean {
 
 async function startServer(): Promise<void> {
   ensureDirectories();
-  await ensureSampleTestProjectSeeded();
-  await repairLibraryExifOrientations();
   const app = express();
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '15mb' }));
+
+  const seedReadyPromise = ensureSampleTestProjectSeeded().catch((err) => {
+    console.error('Sample project seed warning:', err);
+  });
+
+  // Start background EXIF orientation repair without blocking port 3000 startup
+  void seedReadyPromise.then(() => repairLibraryExifOrientations().catch(() => 0));
+
+  // Ensure initial API calls see seeded sample project before responding
+  app.use('/api', async (_req, _res, next) => {
+    await seedReadyPromise;
+    next();
+  });
 
   // Filesystem directory browser for selecting local Linux photography folders
   app.get('/api/fs/browse', async (req, res) => {
@@ -526,15 +537,29 @@ async function startServer(): Promise<void> {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
-    const vite = await createViteServer({
+    let viteMiddlewares: ((req: express.Request, res: express.Response, next: express.NextFunction) => void) | null = null;
+    const viteReadyPromise = createViteServer({
       server: {
         middlewareMode: true,
         ws: { server: httpServer },
         allowedHosts: true,
       },
       appType: 'spa',
+    }).then((vite) => {
+      viteMiddlewares = vite.middlewares;
+      return vite;
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        if (!viteMiddlewares) {
+          await viteReadyPromise;
+        }
+        viteMiddlewares!(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   }
 
   const host = process.env.HOST || '0.0.0.0';
