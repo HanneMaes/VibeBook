@@ -41,7 +41,7 @@ import { generateBookLayoutProposal } from './server/layout-engine.ts';
 import { generateProjectPdf, validateProjectForPrint } from './server/pdf-exporter.ts';
 import { ensureSampleTestProjectSeeded } from './server/sample-project.ts';
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 const PORT = Number(process.env.PORT || 3000);
 
