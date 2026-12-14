@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RotateCcw, RotateCw, BookmarkPlus, Check, X, Columns2 } from 'lucide-react';
 import type { CropState, LibraryPhoto, SavedCropAlternative } from '../types/studio';
+import { getOriginalUrl, getThumbUrl } from '../lib/mediaUrl';
 
 interface CropModalProps {
   open: boolean;
@@ -245,7 +246,7 @@ export const CropModal: React.FC<CropModalProps> = ({
               }}
             >
               <img
-                src={`/api/media/original/${photo.id}`}
+                src={getOriginalUrl(photo)}
                 alt={photo.filename}
                 draggable={false}
                 className="h-full w-full object-contain transition-transform duration-150"
@@ -273,7 +274,7 @@ export const CropModal: React.FC<CropModalProps> = ({
                   top: `${crop.y * 100}%`,
                   width: `${crop.width * 100}%`,
                   height: `${crop.height * 100}%`,
-                  backgroundImage: `url(/api/media/original/${photo.id})`,
+                  backgroundImage: `url(${getOriginalUrl(photo)})`,
                   backgroundSize: `${(1 / crop.width) * 100}% ${(1 / crop.height) * 100}%`,
                   backgroundPosition: `${
                     crop.width < 1 ? (crop.x / (1 - crop.width)) * 100 : 0
@@ -330,7 +331,7 @@ export const CropModal: React.FC<CropModalProps> = ({
                         }}
                       >
                         <img
-                          src={`/api/media/thumb/${photo.id}`}
+                          src={getThumbUrl(photo)}
                           alt={compareTarget.label}
                           className="h-full w-full object-cover"
                           style={{

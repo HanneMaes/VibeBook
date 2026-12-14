@@ -19,11 +19,10 @@ import type {
   LayoutSuggestion,
   LibraryPhoto,
 } from '../types/studio';
+import { getThumbUrl } from '../lib/mediaUrl';
 import {
   DEFAULT_BLUR_SETTINGS,
-  fitCenteredItemRect,
   getBlurredBgImgStyle,
-  getDefaultItemCrop,
   getNoiseOverlayStyle,
 } from '../lib/blurBackground';
 
@@ -200,6 +199,11 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     baseProject: BookProject;
   } | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<'all' | HighlightCategory>('all');
+  const [perSuggestionBlur, setPerSuggestionBlur] = useState<Record<string, boolean>>({});
+  const [perSuggestionColoredBg, setPerSuggestionColoredBg] = useState<Record<string, boolean>>({});
+  const [perSuggestionColorOverrides, setPerSuggestionColorOverrides] = useState<
+    Record<string, { spreadBg?: string; leftBg?: string; rightBg?: string }>
+  >({});
   const [blurSliderPx, setBlurSliderPx] = useState<number>(DEFAULT_BLUR_SETTINGS.blurAmount);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
   const [lastBuiltCount, setLastBuiltCount] = useState<number | null>(null);
@@ -213,76 +217,10 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
       : Object.values(photosMap).filter((p) => p.status === 'online').length;
 
   const baseProposal = project.proposals[0] || null;
-  const liveBlurSuggestions = useMemo<LayoutSuggestion[]>(() => {
-    const marked = Object.values(photosMap)
-      .filter(
-        (p) =>
-          p.status === 'online' &&
-          (p.priority === 'hero' || p.priority === 'favourite' || p.favourite)
-      )
-      .sort((a, b) => {
-        const fCmp = a.folderPath.localeCompare(b.folderPath);
-        if (fCmp !== 0) return fCmp;
-        return a.sortTimestamp.localeCompare(b.sortTimestamp);
-      });
-
-    return marked.map((ph) => {
-      const isHero = ph.priority === 'hero';
-      const spWMm = isHero ? project.format.widthMm * 2 : project.format.widthMm;
-      const spHMm = project.format.heightMm;
-      const crop = getDefaultItemCrop(project, ph.id);
-      const rect = isHero
-        ? fitCenteredItemRect(ph, crop, 11, 11, 78, 78, spWMm, spHMm)
-        : fitCenteredItemRect(ph, crop, 13, 13, 74, 74, spWMm, spHMm);
-
-      return {
-        id: `sug_blur_${ph.id}`,
-        category: 'blurred-background',
-        title: `${ph.filename} — Blurred Twin Background`,
-        reason: isHero
-          ? '2-page spread photo centered over a softly blurred background of the same photograph.'
-          : 'Favourite solo plate centered over a softly blurred background of the same photograph.',
-        score: isHero ? 95 : 92,
-        anchorFolder: ph.folderPath || 'Library Root',
-        anchorTimestamp: ph.sortTimestamp,
-        spread: {
-          id: `sp_blur_${ph.id}`,
-          index: 0,
-          kind: isHero ? 'spread' : 'single-right',
-          title: `${ph.filename} · Blurred Background`,
-          chapter: ph.folderPath || undefined,
-          editorialRationale: 'Centered frame over a blurred duplicate of itself.',
-          manuallyEdited: true,
-          blurredBackground: {
-            enabled: true,
-            photoId: ph.id,
-            blurAmount: blurSliderPx,
-            noiseAmount: DEFAULT_BLUR_SETTINGS.noiseAmount,
-            noiseScale: DEFAULT_BLUR_SETTINGS.noiseScale,
-            saturation: DEFAULT_BLUR_SETTINGS.saturation,
-          },
-          items: [
-            {
-              id: `it_blur_${ph.id}`,
-              photoId: ph.id,
-              ...rect,
-              zIndex: 2,
-              rotationDeg: 0,
-              crop,
-              fullBleed: false,
-            },
-          ],
-        },
-      };
-    });
-  }, [photosMap, project, blurSliderPx]);
-
-  const suggestions = useMemo(() => {
-    const base = (project.suggestions || []).filter(
-      (s) => s.category !== 'blurred-background'
-    );
-    return [...base, ...liveBlurSuggestions];
-  }, [project.suggestions, liveBlurSuggestions]);
+  const suggestions = useMemo(
+    () => (project.suggestions || []).filter((s) => s.category !== 'blurred-background'),
+    [project.suggestions]
+  );
 
   const manualSpreads = project.spreads.filter((sp) => sp.manuallyEdited || sp.locked);
 
@@ -298,6 +236,291 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
     }
     return counts;
   }, [suggestions]);
+
+  const canApplySoloBlurredBg = (sug: LayoutSuggestion): boolean => {
+    if (sug.spread.items.length !== 1) return false;
+    if (sug.category === 'tinted-background') return false;
+    const item = sug.spread.items[0];
+    return !(item.fullBleed && item.wPct >= 99 && item.hPct >= 99);
+  };
+
+  const isSuggestionBlurOn = (sug: LayoutSuggestion): boolean => {
+    if (!canApplySoloBlurredBg(sug)) return false;
+    return perSuggestionBlur[sug.id] ?? true;
+  };
+
+  const toggleSuggestionBlur = (sugId: string) => {
+    setPerSuggestionBlur((prev) => ({
+      ...prev,
+      [sugId]: !(prev[sugId] ?? true),
+    }));
+  };
+
+  const hasColoredPageBg = (sug: LayoutSuggestion): boolean =>
+    Boolean(
+      sug.spread.leftPageOverrides?.backgroundColor ||
+        sug.spread.rightPageOverrides?.backgroundColor ||
+        sug.spread.spreadOverrides?.backgroundColor
+    );
+
+  const isSuggestionColoredBgOn = (sug: LayoutSuggestion): boolean => {
+    if (!hasColoredPageBg(sug)) return false;
+    return perSuggestionColoredBg[sug.id] ?? true;
+  };
+
+  const toggleSuggestionColoredBg = (sugId: string) => {
+    setPerSuggestionColoredBg((prev) => ({
+      ...prev,
+      [sugId]: !(prev[sugId] ?? true),
+    }));
+  };
+
+  const uniqueHexes = (list: Array<string | undefined>): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of list) {
+      if (!raw) continue;
+      const norm = raw.trim().toUpperCase();
+      if (!norm.startsWith('#') || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(norm);
+    }
+    return out;
+  };
+
+  const getExtractedColorGroups = (
+    sug: LayoutSuggestion
+  ): Array<{
+    key: 'left' | 'right' | 'spread' | 'single';
+    label: string;
+    activeHex: string | undefined;
+    colors: string[];
+  }> => {
+    if (!hasColoredPageBg(sug)) return [];
+    const baseSp = sug.spread;
+    const isSpread = baseSp.kind === 'spread';
+    const hasBothSides = Boolean(
+      isSpread &&
+        baseSp.leftPageOverrides?.backgroundColor &&
+        baseSp.rightPageOverrides?.backgroundColor
+    );
+
+    const ov = perSuggestionColorOverrides[sug.id];
+
+    if (hasBothSides) {
+      const leftItems = baseSp.items.filter((it) => it.xPct + it.wPct / 2 < 50);
+      const rightItems = baseSp.items.filter((it) => it.xPct + it.wPct / 2 >= 50);
+      const allItemColors = baseSp.items.flatMap(
+        (it) => photosMap[it.photoId]?.dominantColors || []
+      );
+      const leftColors = uniqueHexes([
+        baseSp.leftPageOverrides?.backgroundColor,
+        ...leftItems.flatMap((it) => photosMap[it.photoId]?.dominantColors || []),
+        ...(leftItems.length === 0 ? allItemColors : []),
+      ]);
+      const rightColors = uniqueHexes([
+        baseSp.rightPageOverrides?.backgroundColor,
+        ...rightItems.flatMap((it) => photosMap[it.photoId]?.dominantColors || []),
+        ...(rightItems.length === 0 ? allItemColors : []),
+      ]);
+      return [
+        {
+          key: 'left',
+          label: 'Left Page Colors',
+          activeHex: (
+            ov?.leftBg ?? baseSp.leftPageOverrides?.backgroundColor
+          )?.toUpperCase(),
+          colors: leftColors,
+        },
+        {
+          key: 'right',
+          label: 'Right Page Colors',
+          activeHex: (
+            ov?.rightBg ?? baseSp.rightPageOverrides?.backgroundColor
+          )?.toUpperCase(),
+          colors: rightColors,
+        },
+      ];
+    }
+
+    // Split spread (one full-bleed side + one colored side) or single-page/full-spread ground
+    const orderedItems = [...baseSp.items].sort((a, b) =>
+      a.fullBleed === b.fullBleed ? a.zIndex - b.zIndex : a.fullBleed ? -1 : 1
+    );
+    const extracted = orderedItems.flatMap(
+      (it) => photosMap[it.photoId]?.dominantColors || []
+    );
+
+    let key: 'left' | 'right' | 'spread' | 'single' = 'spread';
+    let label = 'Page Colors';
+    let defaultHex = baseSp.spreadOverrides?.backgroundColor;
+    let activeHex = ov?.spreadBg ?? defaultHex;
+
+    if (!isSpread) {
+      key = 'single';
+      label = 'Page Colors';
+      defaultHex =
+        baseSp.rightPageOverrides?.backgroundColor ||
+        baseSp.leftPageOverrides?.backgroundColor ||
+        baseSp.spreadOverrides?.backgroundColor;
+      activeHex = ov?.rightBg ?? ov?.leftBg ?? ov?.spreadBg ?? defaultHex;
+    } else if (baseSp.leftPageOverrides?.backgroundColor && !baseSp.rightPageOverrides?.backgroundColor) {
+      key = 'left';
+      label = 'Colored Side (Left)';
+      defaultHex =
+        baseSp.leftPageOverrides.backgroundColor || baseSp.spreadOverrides?.backgroundColor;
+      activeHex = ov?.leftBg ?? ov?.spreadBg ?? defaultHex;
+    } else if (baseSp.rightPageOverrides?.backgroundColor && !baseSp.leftPageOverrides?.backgroundColor) {
+      key = 'right';
+      label = 'Colored Side (Right)';
+      defaultHex =
+        baseSp.rightPageOverrides.backgroundColor || baseSp.spreadOverrides?.backgroundColor;
+      activeHex = ov?.rightBg ?? ov?.spreadBg ?? defaultHex;
+    }
+
+    return [
+      {
+        key,
+        label,
+        activeHex: activeHex?.toUpperCase(),
+        colors: uniqueHexes([defaultHex, ...extracted]),
+      },
+    ];
+  };
+
+  const handleSelectSuggestionColor = (
+    sug: LayoutSuggestion,
+    target: 'left' | 'right' | 'spread' | 'single',
+    hex: string
+  ) => {
+    setPerSuggestionColoredBg((prev) => ({ ...prev, [sug.id]: true }));
+    setPerSuggestionColorOverrides((prev) => {
+      const curr = prev[sug.id] || {};
+      if (target === 'left') {
+        const isSplit = !sug.spread.rightPageOverrides?.backgroundColor;
+        return {
+          ...prev,
+          [sug.id]: {
+            ...curr,
+            leftBg: hex,
+            spreadBg: isSplit ? hex : curr.spreadBg,
+          },
+        };
+      }
+      if (target === 'right') {
+        const isSplit = !sug.spread.leftPageOverrides?.backgroundColor;
+        return {
+          ...prev,
+          [sug.id]: {
+            ...curr,
+            rightBg: hex,
+            spreadBg: isSplit ? hex : curr.spreadBg,
+          },
+        };
+      }
+      if (target === 'single') {
+        return {
+          ...prev,
+          [sug.id]: {
+            spreadBg: hex,
+            leftBg: sug.spread.kind === 'single-left' ? hex : curr.leftBg,
+            rightBg: sug.spread.kind !== 'single-left' ? hex : curr.rightBg,
+          },
+        };
+      }
+      return {
+        ...prev,
+        [sug.id]: {
+          ...curr,
+          spreadBg: hex,
+        },
+      };
+    });
+  };
+
+  const resolveSuggestionSpread = (sug: LayoutSuggestion): BookSpread => {
+    let resolved: BookSpread = sug.spread;
+
+    if (hasColoredPageBg(sug)) {
+      if (!isSuggestionColoredBgOn(sug)) {
+        const cleanCss = resolved.spreadOverrides?.cssClass
+          ?.replace(/\bpage-dark\b/g, '')
+          .trim();
+        resolved = {
+          ...resolved,
+          spreadOverrides: resolved.spreadOverrides
+            ? {
+                ...resolved.spreadOverrides,
+                backgroundColor: undefined,
+                cssClass: cleanCss || undefined,
+              }
+            : undefined,
+          leftPageOverrides: resolved.leftPageOverrides
+            ? { ...resolved.leftPageOverrides, backgroundColor: undefined }
+            : undefined,
+          rightPageOverrides: resolved.rightPageOverrides
+            ? { ...resolved.rightPageOverrides, backgroundColor: undefined }
+            : undefined,
+        };
+      } else {
+        const ov = perSuggestionColorOverrides[sug.id];
+        if (ov) {
+          resolved = {
+            ...resolved,
+            spreadOverrides:
+              ov.spreadBg !== undefined || resolved.spreadOverrides
+                ? {
+                    ...resolved.spreadOverrides,
+                    backgroundColor: ov.spreadBg ?? resolved.spreadOverrides?.backgroundColor,
+                  }
+                : undefined,
+            leftPageOverrides:
+              ov.leftBg !== undefined || resolved.leftPageOverrides
+                ? {
+                    ...resolved.leftPageOverrides,
+                    backgroundColor: ov.leftBg ?? resolved.leftPageOverrides?.backgroundColor,
+                  }
+                : undefined,
+            rightPageOverrides:
+              ov.rightBg !== undefined || resolved.rightPageOverrides
+                ? {
+                    ...resolved.rightPageOverrides,
+                    backgroundColor: ov.rightBg ?? resolved.rightPageOverrides?.backgroundColor,
+                  }
+                : undefined,
+          };
+        }
+      }
+    }
+
+    if (canApplySoloBlurredBg(sug)) {
+      if (!isSuggestionBlurOn(sug)) {
+        resolved = {
+          ...resolved,
+          blurredBackground: undefined,
+        };
+      } else {
+        const soloItem = sug.spread.items[0];
+        resolved = {
+          ...resolved,
+          blurredBackground: {
+            enabled: true,
+            photoId: soloItem.photoId,
+            blurAmount: blurSliderPx,
+            noiseAmount: DEFAULT_BLUR_SETTINGS.noiseAmount,
+            noiseScale: DEFAULT_BLUR_SETTINGS.noiseScale,
+            saturation: DEFAULT_BLUR_SETTINGS.saturation,
+          },
+          items: sug.spread.items.map((it) => ({
+            ...it,
+            zIndex: Math.max(2, it.zIndex),
+          })),
+        };
+      }
+    }
+
+    return resolved;
+  };
 
   const cloneSpreadFresh = (sp: BookSpread, index: number): BookSpread => {
     const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -366,7 +589,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
   };
 
   const addSuggestionToBook = (sug: LayoutSuggestion) => {
-    const fresh = cloneSpreadFresh(sug.spread, project.spreads.length);
+    const fresh = cloneSpreadFresh(resolveSuggestionSpread(sug), project.spreads.length);
     const result = [...project.spreads];
     const folderIdx = sug.anchorFolder
       ? result.findIndex((sp) => sp.chapter === sug.anchorFolder)
@@ -752,7 +975,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                 Best Suggestions ({suggestions.length})
               </h3>
               <p className="text-xs text-[#52525B]">
-                Special spread ideas found in your photos (full-bleed pages, panoramas, blurred backgrounds for Favourites &amp; Spreads, color-matched page backgrounds, image-matched photo borders, pairings, and collages). Click <strong>Add Spread to Book</strong> on any idea you want to include.
+                Special spread ideas found in your photos (full-bleed pages, panoramas, color-matched page backgrounds, image-matched photo borders, pairings, and collages). Toggle <strong>Blurred Bg</strong> on or off per solo suggestion before clicking <strong>Add Spread to Book</strong>.
               </p>
             </div>
 
@@ -769,59 +992,64 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
               >
                 All ({suggestions.length})
               </button>
-              {(Object.keys(CATEGORY_META) as HighlightCategory[]).map((cat) => {
-                const count = availableCategories.get(cat) || 0;
-                if (count === 0) return null;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat)}
-                    className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      categoryFilter === cat
-                        ? 'border-[#111113] bg-[#111113] text-white'
-                        : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
-                    }`}
-                  >
-                    {CATEGORY_META[cat].label} ({count})
-                  </button>
-                );
-              })}
+              {(Object.keys(CATEGORY_META) as HighlightCategory[])
+                .filter((cat) => cat !== 'blurred-background')
+                .map((cat) => {
+                  const count = availableCategories.get(cat) || 0;
+                  if (count === 0) return null;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        categoryFilter === cat
+                          ? 'border-[#111113] bg-[#111113] text-white'
+                          : 'border-[#E4E4E7] bg-white text-[#52525B] hover:text-[#111113]'
+                      }`}
+                    >
+                      {CATEGORY_META[cat].label} ({count})
+                    </button>
+                  );
+                })}
             </div>
 
-            {(categoryFilter === 'blurred-background' ||
-              filteredSuggestions.some((s) => s.category === 'blurred-background')) &&
-              liveBlurSuggestions.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E4E4E7] bg-white px-5 py-3.5">
-                  <div className="text-xs text-[#52525B]">
-                    <span className="font-semibold text-[#111113]">
-                      Blurred Background Strength:
-                    </span>{' '}
-                    Applies live to all Favourite &amp; 2-Page Spread blur suggestions (noise &amp; saturation can also be fine-tuned in <strong>3. Edit Pages</strong>).
-                  </div>
-                  <label className="flex items-center gap-3 text-xs font-medium text-[#111113] shrink-0">
-                    <span>Blur</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={80}
-                      step={1}
-                      value={blurSliderPx}
-                      onChange={(e) => setBlurSliderPx(Number(e.target.value))}
-                      className="w-44 accent-[#2563EB]"
-                    />
-                    <span className="w-11 font-mono text-xs text-[#2563EB] tabular-nums">
-                      {blurSliderPx}px
-                    </span>
-                  </label>
+            {filteredSuggestions.some((s) => canApplySoloBlurredBg(s)) && (
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E4E4E7] bg-white px-5 py-3.5">
+                <div className="text-xs text-[#52525B]">
+                  <span className="font-semibold text-[#111113]">
+                    Blurred Background Strength:
+                  </span>{' '}
+                  Applies to solo single-page and 2-page spread suggestions where <strong>Blurred Bg</strong> is toggled On (noise &amp; saturation can be tuned in <strong>3. Edit Pages</strong>).
                 </div>
-              )}
+                <label className="flex items-center gap-3 text-xs font-medium text-[#111113] shrink-0">
+                  <span>Blur</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={150}
+                    step={1}
+                    value={blurSliderPx}
+                    onChange={(e) => setBlurSliderPx(Number(e.target.value))}
+                    className="w-44 accent-[#2563EB]"
+                  />
+                  <span className="w-12 font-mono text-xs text-[#2563EB] tabular-nums">
+                    {blurSliderPx}px
+                  </span>
+                </label>
+              </div>
+            )}
 
             {/* Full-Width Suggestion Cards */}
             <div className="space-y-6">
               {filteredSuggestions.map((sug) => {
                 const wasAdded = justAddedId === sug.id;
-                const sp = sug.spread;
+                const supportsBlur = canApplySoloBlurredBg(sug);
+                const blurOn = isSuggestionBlurOn(sug);
+                const supportsColoredBg = hasColoredPageBg(sug);
+                const coloredBgOn = isSuggestionColoredBgOn(sug);
+                const colorGroups = supportsColoredBg ? getExtractedColorGroups(sug) : [];
+                const sp = resolveSuggestionSpread(sug);
                 const isSpread = sp.kind === 'spread';
                 const spWMm = isSpread ? project.format.widthMm * 2 : project.format.widthMm;
                 const spHMm = project.format.heightMm;
@@ -905,7 +1133,10 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                           photosMap[sp.blurredBackground.photoId] && (
                             <div className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
                               <img
-                                src={`/api/media/thumb/${sp.blurredBackground.photoId}`}
+                                src={getThumbUrl(
+                                  photosMap[sp.blurredBackground.photoId],
+                                  sp.blurredBackground.photoId
+                                )}
                                 alt=""
                                 style={getBlurredBgImgStyle(sp.blurredBackground, 0.72)}
                               />
@@ -960,7 +1191,7 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                             >
                               <div className="relative h-full w-full overflow-hidden">
                                 <img
-                                  src={`/api/media/thumb/${item.photoId}`}
+                                  src={getThumbUrl(photo, item.photoId)}
                                   alt=""
                                   style={cropStyle}
                                   className={
@@ -978,6 +1209,41 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Extracted Page Color Swatches (only on colored-background suggestions) */}
+                    {colorGroups.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-2.5">
+                        {colorGroups.map((group) => (
+                          <div key={group.key} className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-medium text-[#52525B]">
+                              {group.label}:
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {group.colors.map((hex) => {
+                                const isActive = coloredBgOn && group.activeHex === hex;
+                                return (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    title={`Use extracted color ${hex}`}
+                                    aria-label={`Set ${group.label} to ${hex}`}
+                                    onClick={() =>
+                                      handleSelectSuggestionColor(sug, group.key, hex)
+                                    }
+                                    style={{ backgroundColor: hex }}
+                                    className={`h-6 w-6 rounded border transition-transform hover:scale-110 ${
+                                      isActive
+                                        ? 'border-[#111113] ring-2 ring-[#111113] ring-offset-1'
+                                        : 'border-black/20'
+                                    } ${!coloredBgOn ? 'opacity-50' : ''}`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
                       <div>
                         <h4 className="text-base font-semibold text-[#111113]">{sug.title}</h4>
@@ -986,7 +1252,47 @@ export const SequenceAiView: React.FC<SequenceAiViewProps> = ({
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
+                        {supportsColoredBg && (
+                          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] select-none">
+                            <input
+                              type="checkbox"
+                              checked={coloredBgOn}
+                              onChange={() => toggleSuggestionColoredBg(sug.id)}
+                              className="h-3.5 w-3.5 rounded border-[#D4D4D8] accent-[#2563EB]"
+                            />
+                            <span>Colored Bg</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                coloredBgOn
+                                  ? 'bg-blue-50 text-[#2563EB]'
+                                  : 'bg-[#E4E4E7] text-[#52525B]'
+                              }`}
+                            >
+                              {coloredBgOn ? 'On' : 'Off'}
+                            </span>
+                          </label>
+                        )}
+                        {supportsBlur && (
+                          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] select-none">
+                            <input
+                              type="checkbox"
+                              checked={blurOn}
+                              onChange={() => toggleSuggestionBlur(sug.id)}
+                              className="h-3.5 w-3.5 rounded border-[#D4D4D8] accent-[#2563EB]"
+                            />
+                            <span>Blurred Bg</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                blurOn
+                                  ? 'bg-blue-50 text-[#2563EB]'
+                                  : 'bg-[#E4E4E7] text-[#52525B]'
+                              }`}
+                            >
+                              {blurOn ? 'On' : 'Off'}
+                            </span>
+                          </label>
+                        )}
                         <button
                           type="button"
                           onClick={() => addSuggestionToBook(sug)}

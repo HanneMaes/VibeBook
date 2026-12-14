@@ -13,7 +13,6 @@ import type {
 import { api } from './lib/api';
 import { ArchiveView } from './components/ArchiveView';
 import { SequenceAiView } from './components/SequenceAiView';
-import { BlurredSuggestionsView } from './components/BlurredSuggestionsView';
 import { BookStudioView } from './components/BookStudioView';
 import { PrintExportView } from './components/PrintExportView';
 import { FeaturesView } from './components/FeaturesView';
@@ -21,9 +20,9 @@ import { FolderBrowserModal } from './components/FolderBrowserModal';
 import { RelocationModal } from './components/RelocationModal';
 import { CropModal } from './components/CropModal';
 
-type WorkspaceTab = 'archive' | 'sequence' | 'blurred' | 'studio' | 'print' | 'features';
+type WorkspaceTab = 'archive' | 'sequence' | 'studio' | 'print' | 'features';
 
-const APP_VERSION = 'v0.15';
+const APP_VERSION = 'v0.22';
 
 const HEADER_PALETTE = [
   'bg-[#DBEAFE] border-[#93C5FD]', // Crisp Sky Blue
@@ -146,8 +145,8 @@ export default function App() {
         let activeLib = initialLib;
         let loadedProjects = projData.projects;
 
-        // If library is empty but Downloads has a self-contained save file, restore its library state first
-        if (loadedProjects.length > 0 && Object.keys(activeLib.photos).length === 0) {
+        // Always synchronize library state with the selected initial project file
+        if (loadedProjects.length > 0) {
           try {
             const activated = await api.activateProject(loadedProjects[0].id);
             if (!mounted) return;
@@ -319,6 +318,67 @@ export default function App() {
     }
   };
 
+  const handleRotatePhoto = async (photoId: string, direction: 'left' | 'right') => {
+    setBannerError(null);
+    try {
+      const updated = await api.rotateLibraryPhoto(photoId, direction);
+      setLibrary((prev) => ({
+        ...prev,
+        photos: { ...prev.photos, [photoId]: updated },
+      }));
+      setCropContext((prev) =>
+        prev && prev.photo.id === photoId ? { ...prev, photo: updated } : prev
+      );
+
+      if (activeProject) {
+        const refMatched = activeProject.spreads.some((sp) =>
+          sp.items.some((it) => it.photoId === photoId)
+        );
+        if (refMatched) {
+          const nextSpreads = activeProject.spreads.map((sp) => {
+            if (!sp.items.some((it) => it.photoId === photoId)) return sp;
+            const spreadWMm =
+              sp.kind === 'spread'
+                ? activeProject.format.widthMm * 2
+                : activeProject.format.widthMm;
+            const spreadHMm = activeProject.format.heightMm;
+            return {
+              ...sp,
+              items: sp.items.map((it) => {
+                if (it.photoId !== photoId || it.fullBleed) return it;
+                const crop = it.crop || FALLBACK_CROP;
+                const croppedRatio =
+                  (updated.width * crop.width) / Math.max(1, updated.height * crop.height);
+                const rotSwap = Math.abs(it.rotationDeg || 0) % 180 === 90;
+                const targetRatio = rotSwap ? 1 / Math.max(0.05, croppedRatio) : croppedRatio;
+                const physW = (it.wPct / 100) * spreadWMm;
+                let nextH = ((physW / Math.max(0.05, targetRatio)) / spreadHMm) * 100;
+                let nextW = it.wPct;
+                if (nextH > 88) {
+                  nextH = 88;
+                  const physH = (nextH / 100) * spreadHMm;
+                  nextW = ((physH * targetRatio) / spreadWMm) * 100;
+                }
+                const cx = it.xPct + it.wPct / 2;
+                const cy = it.yPct + it.hPct / 2;
+                return {
+                  ...it,
+                  wPct: Number(nextW.toFixed(2)),
+                  hPct: Number(nextH.toFixed(2)),
+                  xPct: Number(Math.max(0, Math.min(100 - nextW, cx - nextW / 2)).toFixed(2)),
+                  yPct: Number(Math.max(0, Math.min(100 - nextH, cy - nextH / 2)).toFixed(2)),
+                };
+              }),
+            };
+          });
+          persistProjectUpdate({ ...activeProject, spreads: nextSpreads });
+        }
+      }
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
+  };
+
   const handleTogglePhotoInBook = (photoId: string) => {
     if (!activeProject) return;
     const exists = activeProject.selectedPhotoIds.includes(photoId);
@@ -383,7 +443,7 @@ export default function App() {
     await flushPendingSave();
     const title = `VibeBook ${projects.length + 1}`;
     const onlineIds = Object.values(library.photos)
-      .filter((p) => p.status === 'online')
+      .filter((p) => p.status === 'online' && p.rootFolderId !== 'root_test_project')
       .map((p) => p.id);
     const created = await api.createProject(title, onlineIds);
     setProjects((prev) => [created, ...prev]);
@@ -561,13 +621,12 @@ export default function App() {
           </button>
         </div>
 
-        {/* Zone 2: Workflow Steps + Blurred Backgrounds Tab */}
-        <nav className="flex items-center gap-6 text-sm font-medium">
+        {/* Zone 2: 4 Numbered Workflow Steps */}
+        <nav className="flex items-center gap-7 text-sm font-medium">
           {(
             [
               ['archive', '1. Photos'],
               ['sequence', '2. Layout & Ideas'],
-              ['blurred', 'Blur Ideas'],
               ['studio', '3. Edit Pages'],
               ['print', '4. Print PDF'],
             ] as Array<[WorkspaceTab, string]>
@@ -629,15 +688,6 @@ export default function App() {
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshingProjects ? 'animate-spin' : ''}`} />
             </button>
-            <input
-              type="text"
-              value={activeProject.title}
-              onChange={(e) =>
-                persistProjectUpdate({ ...activeProject, title: e.target.value })
-              }
-              aria-label="Book project title"
-              className="w-44 rounded border border-transparent bg-transparent px-2 py-1 font-serif text-sm font-semibold text-[#111113] hover:border-[#E4E4E7] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-            />
             <button
               type="button"
               onClick={handleCreateProject}
@@ -712,6 +762,7 @@ export default function App() {
             onRescanRoot={handleRescanRoot}
             onRemoveRoot={handleRemoveRoot}
             onUpdatePhotoMeta={handleUpdatePhotoMeta}
+            onRotatePhoto={handleRotatePhoto}
             onTogglePhotoInBook={handleTogglePhotoInBook}
             onSelectAllInViewForBook={handleSelectAllInViewForBook}
             onOpenRelocation={() => setRelocationOpen(true)}
@@ -732,19 +783,6 @@ export default function App() {
             onGenerateProposal={handleGenerateProposal}
             onGoToStudio={() => {
               setActiveSpreadIndex(0);
-              setActiveTab('studio');
-            }}
-          />
-        )}
-
-        {activeTab === 'blurred' && activeProject && (
-          <BlurredSuggestionsView
-            project={activeProject}
-            photosMap={library.photos}
-            onUpdateProject={persistProjectUpdate}
-            onGoToPhotos={() => switchTab('archive')}
-            onGoToStudio={(idx) => {
-              setActiveSpreadIndex(typeof idx === 'number' ? idx : 0);
               setActiveTab('studio');
             }}
           />
@@ -777,6 +815,7 @@ export default function App() {
         {activeTab === 'print' && activeProject && (
           <PrintExportView
             project={activeProject}
+            photosMap={library.photos}
             onJumpToSpread={(spreadIndex) => {
               setActiveSpreadIndex(spreadIndex);
               setActiveTab('studio');

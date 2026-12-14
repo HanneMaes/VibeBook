@@ -11,11 +11,14 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { getThumbUrl } from '../lib/mediaUrl';
 import type {
   BookProject,
   DuplicateGroup,
@@ -34,6 +37,7 @@ interface ArchiveViewProps {
     photoId: string,
     patch: { favourite?: boolean; priority?: PhotoPriority; userNotes?: string }
   ) => Promise<void>;
+  onRotatePhoto: (photoId: string, direction: 'left' | 'right') => Promise<void>;
   onTogglePhotoInBook: (photoId: string) => void;
   onSelectAllInViewForBook: (photoIds: string[], include: boolean) => void;
   onOpenRelocation: () => void;
@@ -51,6 +55,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   onRescanRoot,
   onRemoveRoot,
   onUpdatePhotoMeta,
+  onRotatePhoto,
   onTogglePhotoInBook,
   onSelectAllInViewForBook,
   onOpenRelocation,
@@ -64,11 +69,29 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [rescanningId, setRescanningId] = useState<string | null>(null);
+  const [rotatingMap, setRotatingMap] = useState<Record<string, boolean>>({});
   const [showExif, setShowExif] = useState(false);
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
   const [scanningDuplicates, setScanningDuplicates] = useState(false);
   const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
   const [duplicateError, setDuplicateError] = useState<string | null>(null);
+
+  const handleRotate = useCallback(
+    async (photoId: string, direction: 'left' | 'right') => {
+      if (rotatingMap[photoId]) return;
+      setRotatingMap((prev) => ({ ...prev, [photoId]: true }));
+      try {
+        await onRotatePhoto(photoId, direction);
+      } finally {
+        setRotatingMap((prev) => {
+          const next = { ...prev };
+          delete next[photoId];
+          return next;
+        });
+      }
+    },
+    [onRotatePhoto, rotatingMap]
+  );
 
   const allPhotos = useMemo(() => Object.values(library.photos), [library.photos]);
   const unresolvedCount = useMemo(
@@ -488,11 +511,16 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   >
                     <div className="relative aspect-[4/3] overflow-hidden bg-[#F4F4F5]">
                       <img
-                        src={`/api/media/thumb/${photo.id}`}
+                        src={getThumbUrl(photo)}
                         alt={photo.filename}
                         loading="lazy"
                         className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
                       />
+                      {rotatingMap[photo.id] && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                          <Loader2 className="h-5 w-5 animate-spin text-white" />
+                        </div>
+                      )}
                       {photo.status !== 'online' && (
                         <div className="absolute inset-0 flex items-center justify-center bg-black/65 p-3 text-center text-xs font-medium text-white">
                           {photo.status === 'ambiguous'
@@ -572,6 +600,35 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {/* Bottom-Right Rotation Controls (Turn Left / Right 90°) */}
+                      {photo.status === 'online' && (
+                        <div
+                          className="absolute bottom-2 right-2 flex items-center gap-1 opacity-85 sm:opacity-70 group-hover:opacity-100 transition-opacity"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            disabled={Boolean(rotatingMap[photo.id])}
+                            title="Turn left 90°"
+                            aria-label={`Turn ${photo.filename} left 90 degrees`}
+                            onClick={() => void handleRotate(photo.id, 'left')}
+                            className="rounded bg-white/95 p-1.5 text-[#111113] shadow-xs transition-colors hover:bg-[#111113] hover:text-white disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(rotatingMap[photo.id])}
+                            title="Turn right 90°"
+                            aria-label={`Turn ${photo.filename} right 90 degrees`}
+                            onClick={() => void handleRotate(photo.id, 'right')}
+                            className="rounded bg-white/95 p-1.5 text-[#111113] shadow-xs transition-colors hover:bg-[#111113] hover:text-white disabled:opacity-50"
+                          >
+                            <RotateCw className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Clean Unboxed Metadata */}
@@ -628,7 +685,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           </div>
           <div className="aspect-[4/3] overflow-hidden rounded bg-[#F4F4F5]">
             <img
-              src={`/api/media/thumb/${inspectedPhoto.id}`}
+              src={getThumbUrl(inspectedPhoto)}
               alt={inspectedPhoto.filename}
               className="h-full w-full object-contain"
             />
@@ -675,6 +732,29 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 Favourite gives a photo its own solo page; Spreads puts it across a full 2-page spread.
               </p>
             </div>
+
+            {inspectedPhoto.status === 'online' && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(rotatingMap[inspectedPhoto.id])}
+                  onClick={() => void handleRotate(inspectedPhoto.id, 'left')}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Turn Left 90°
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(rotatingMap[inspectedPhoto.id])}
+                  onClick={() => void handleRotate(inspectedPhoto.id, 'right')}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] disabled:opacity-50"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  Turn Right 90°
+                </button>
+              </div>
+            )}
 
             {project && (
               <div className="flex gap-2">
@@ -934,7 +1014,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             >
                               <div className="relative aspect-[4/3] overflow-hidden rounded bg-[#F4F4F5]">
                                 <img
-                                  src={`/api/media/thumb/${p.id}`}
+                                  src={getThumbUrl(p)}
                                   alt={p.filename}
                                   loading="lazy"
                                   className="h-full w-full object-contain"

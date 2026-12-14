@@ -70,6 +70,68 @@ function makeDeepPageGround(hex: string): string {
   return mixHex(hex, '#141416', 0.56);
 }
 
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  if (d === 0) return [0, 0, l * 100];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d) % 6;
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  h = Math.round(h * 60);
+  if (h < 0) h += 360;
+  return [h, s * 100, l * 100];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hn = ((h % 360) + 360) % 360;
+  const sn = Math.max(0, Math.min(100, s)) / 100;
+  const ln = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * ln - 1)) * sn;
+  const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
+  const m = ln - c / 2;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hn < 60) [r1, g1, b1] = [c, x, 0];
+  else if (hn < 120) [r1, g1, b1] = [x, c, 0];
+  else if (hn < 180) [r1, g1, b1] = [0, c, x];
+  else if (hn < 240) [r1, g1, b1] = [0, x, c];
+  else if (hn < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  return rgbToHex((r1 + m) * 255, (g1 + m) * 255, (b1 + m) * 255);
+}
+
+function hexToHsl(hex: string): [number, number, number] {
+  const [r, g, b] = hexToRgbTuple(hex);
+  return rgbToHsl(r, g, b);
+}
+
+function hueDistanceDeg(h1: number, h2: number): number {
+  const diff = Math.abs(h1 - h2) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
+
+function makeSplitMatchedGround(photo: LibraryPhoto, variantIdx: number): string {
+  const base = pickChromaticColor(photo.dominantColors);
+  const [h, s] = hexToHsl(base);
+  const useDarkGround = photo.avgLuminance <= 48 || variantIdx % 2 === 0;
+  if (useDarkGround) {
+    const sat = Math.max(14, Math.min(44, s * 0.78));
+    const light = Math.max(11, Math.min(24, 14 + (photo.avgLuminance % 8)));
+    return hslToHex(h, sat, light);
+  }
+  const sat = Math.max(18, Math.min(46, s * 0.65));
+  const light = 84;
+  return hslToHex(h, sat, light);
+}
+
 function makeImageMatchedBorderColor(photo: LibraryPhoto): string {
   const base = pickChromaticColor(photo.dominantColors);
   const [r, g, b] = hexToRgbTuple(base);
@@ -713,7 +775,7 @@ export function generateCuratedSuggestions(
 
   // 1c. Editorial Spreads (framed 2-page gallery spreads & sequential 2-page compositions)
   const editorialSpreadPool = photos
-    .filter((ph) => !usedDoubleBleedIds.has(ph.id))
+    .filter((ph) => ph.priority === 'hero' || !usedDoubleBleedIds.has(ph.id))
     .map((ph) => {
       const ratio = getEffectiveRatio(ph, project.photoOverrides[ph.id]?.crop);
       let score = 40;
@@ -725,7 +787,7 @@ export function generateCuratedSuggestions(
     })
     .filter((x) => x.score >= 60)
     .sort((a, b) => b.score - a.score)
-    .slice(0, 2);
+    .slice(0, 3);
 
   for (const { ph, ratio, score } of editorialSpreadPool) {
     const r = fitRectInBox(ph, project, 10, 10, 80, 80, spreadWMm, heightMm, 'center');
@@ -1080,38 +1142,148 @@ export function generateCuratedSuggestions(
     })
     .sort((a, b) => b.score - a.score);
 
-  // Split facing-page tints on a 2-photo spread (each page tinted to match its own photo)
-  if (colorPairs.length > 0) {
-    const bestPair = [...colorPairs].sort((x, y) => y.score - x.score)[0];
-    const leftHex = pickChromaticColor(bestPair.a.dominantColors);
-    const rightHex = pickChromaticColor(bestPair.b.dominantColors);
-    const leftBg = makeSoftPageTint(leftHex);
-    const rightBg = makeSoftPageTint(rightHex);
-    const r1 = fitRectInBox(bestPair.a, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
-    const r2 = fitRectInBox(bestPair.b, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+  // Contrasting-Color Two-Side Spreads (facing pages in distinct contrasting hues pulled from the images)
+  const allContrastCandidates: Array<{
+    a: LibraryPhoto;
+    b: LibraryPhoto;
+    hueDiff: number;
+    leftHex: string;
+    rightHex: string;
+    score: number;
+  }> = [];
+  const allSameSatCandidates: Array<{
+    a: LibraryPhoto;
+    b: LibraryPhoto;
+    hueDiff: number;
+    sharedSat: number;
+    leftHex: string;
+    rightHex: string;
+    score: number;
+  }> = [];
+
+  for (let i = 0; i < photos.length; i++) {
+    const a = photos[i];
+    const baseA = pickChromaticColor(a.dominantColors);
+    const [hA, sA] = hexToHsl(baseA);
+    for (let j = i + 1; j < photos.length; j++) {
+      const b = photos[j];
+      const baseB = pickChromaticColor(b.dominantColors);
+      const [hB, sB] = hexToHsl(baseB);
+      const hueDiff = hueDistanceDeg(hA, hB);
+      const sameFolderBonus = a.folderPath === b.folderPath ? 6 : 0;
+
+      // Contrasting color sides: strong hue opposition (>= 75°) or warm/cool contrast
+      if (hueDiff >= 75 || (a.colorTemperature !== b.colorTemperature && hueDiff >= 40)) {
+        const satA = Math.max(24, Math.min(54, sA * 0.72));
+        const satB = Math.max(24, Math.min(54, sB * 0.72));
+        // Contrast both hue and optional tonal depth on alternating pairs
+        const deepRight = (i + j) % 2 === 1;
+        const leftBg = hslToHex(hA, satA, deepRight ? 86 : 82);
+        const rightBg = hslToHex(hB, satB, deepRight ? 24 : 80);
+        const score = Math.round(Math.min(98, 66 + hueDiff * 0.16 + sameFolderBonus));
+        allContrastCandidates.push({
+          a,
+          b,
+          hueDiff,
+          leftHex: leftBg,
+          rightHex: rightBg,
+          score,
+        });
+      }
+
+      // Same-saturation color sides: distinct hues normalized to identical HSL saturation & balanced lightness
+      if (hueDiff >= 28) {
+        const avgSat = Math.round(Math.max(24, Math.min(52, (sA + sB) / 2)));
+        const useRichMid = (i + j) % 3 === 0;
+        const targetLightness = useRichMid ? 30 : 85;
+        const leftBg = hslToHex(hA, avgSat, targetLightness);
+        const rightBg = hslToHex(hB, avgSat, targetLightness);
+        const score = Math.round(
+          Math.min(97, 70 + Math.min(18, hueDiff * 0.14) + sameFolderBonus)
+        );
+        allSameSatCandidates.push({
+          a,
+          b,
+          hueDiff,
+          sharedSat: avgSat,
+          leftHex: leftBg,
+          rightHex: rightBg,
+          score,
+        });
+      }
+    }
+  }
+
+  // Emit top 3 Contrasting Two-Side Color-Matched spreads
+  const usedContrastBgPairs = new Set<string>();
+  let contrastCount = 0;
+  for (const c of allContrastCandidates.sort((x, y) => y.score - x.score)) {
+    const pairKey = [c.a.id, c.b.id].sort().join(':');
+    if (usedContrastBgPairs.has(pairKey)) continue;
+    usedContrastBgPairs.add(pairKey);
+    const r1 = fitRectInBox(c.a, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(c.b, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
     addCandidate({
       id: `sug_${crypto.randomUUID().slice(0, 8)}`,
       category: 'tinted-background',
-      title: `Color-Tinted Facing Pages · ${bestPair.a.filename} & ${bestPair.b.filename}`,
-      reason: `Left page tinted (${leftBg}) from ${bestPair.a.filename} and right page (${rightBg}) from ${bestPair.b.filename} so each frame sits on its own palette.`,
-      score: Math.min(96, bestPair.score + 4),
-      anchorFolder: bestPair.a.folderPath || 'Library Root',
-      anchorTimestamp: bestPair.a.sortTimestamp,
+      title: `Contrasting Page Colors · ${c.a.filename} & ${c.b.filename}`,
+      reason: `Left page (${c.leftHex}) and right page (${c.rightHex}) pull opposing hues (${Math.round(c.hueDiff)}° apart) from each photograph for crisp two-side color contrast.`,
+      score: c.score,
+      anchorFolder: c.a.folderPath || 'Library Root',
+      anchorTimestamp: c.a.sortTimestamp,
       spread: {
         id: `sp_${crypto.randomUUID().slice(0, 8)}`,
         index: 0,
         kind: 'spread',
-        title: 'Color-Matched Facing Tints',
-        chapter: bestPair.a.folderPath || undefined,
-        editorialRationale: 'Facing pages subtly tinted to harmonize with each photo.',
-        leftPageOverrides: { backgroundColor: leftBg },
-        rightPageOverrides: { backgroundColor: rightBg },
+        title: 'Contrasting Color Sides',
+        chapter: c.a.folderPath || undefined,
+        editorialRationale: 'Facing pages tinted with contrasting hues sampled from each photograph.',
+        leftPageOverrides: { backgroundColor: c.leftHex },
+        rightPageOverrides: { backgroundColor: c.rightHex },
         items: [
-          makeItem(bestPair.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
-          makeItem(bestPair.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+          makeItem(c.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(c.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
         ],
       },
     });
+    contrastCount++;
+    if (contrastCount >= 3) break;
+  }
+
+  // Emit top 3 Same-Saturation Two-Side Color-Matched spreads
+  const usedSameSatPairs = new Set<string>();
+  let sameSatCount = 0;
+  for (const s of allSameSatCandidates.sort((x, y) => y.score - x.score)) {
+    const pairKey = [s.a.id, s.b.id].sort().join(':');
+    if (usedSameSatPairs.has(pairKey)) continue;
+    usedSameSatPairs.add(pairKey);
+    const r1 = fitRectInBox(s.a, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+    const r2 = fitRectInBox(s.b, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'tinted-background',
+      title: `Same-Saturation Sides (${s.sharedSat}%) · ${s.a.filename} & ${s.b.filename}`,
+      reason: `Left (${s.leftHex}) and right (${s.rightHex}) sample different hues from each photo normalized to the exact same ${s.sharedSat}% saturation for balanced color weight.`,
+      score: s.score,
+      anchorFolder: s.a.folderPath || 'Library Root',
+      anchorTimestamp: s.a.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: `Same-Saturation Facing Colors (${s.sharedSat}%)`,
+        chapter: s.a.folderPath || undefined,
+        editorialRationale: `Facing pages with distinct image-matched hues locked to equal ${s.sharedSat}% saturation.`,
+        leftPageOverrides: { backgroundColor: s.leftHex },
+        rightPageOverrides: { backgroundColor: s.rightHex },
+        items: [
+          makeItem(s.a, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(s.b, project, r2.x, r2.y, r2.w, r2.h, false, 2),
+        ],
+      },
+    });
+    sameSatCount++;
+    if (sameSatCount >= 3) break;
   }
 
   // Single-page soft color-tinted plate + 2-page rich color ground spread
@@ -1303,99 +1475,88 @@ export function generateCuratedSuggestions(
     });
   }
 
-  // Pick top 2 Experimental spreads
-  for (const exp of experimentalList.sort((a, b) => b.score - a.score).slice(0, 2)) {
-    if (exp.mode === 'dark-solo') {
-      const [p1, p2] = exp.ph;
-      const r2 = fitRectInBox(p2, project, 58, 22, 32, 56, spreadWMm, heightMm, 'center');
-      addCandidate({
-        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
-        category: 'experimental',
-        title: `Nocturne Dark Page · ${p1.folderPath || p1.filename}`,
-        reason: `Low-key dark tones pair with a charcoal gallery spread and dramatic scale shift.`,
-        score: exp.score,
-        anchorFolder: p1.folderPath || 'Library Root',
-        anchorTimestamp: p1.sortTimestamp,
-        spread: {
-          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
-          index: 0,
-          kind: 'spread',
-          title: 'Experimental Dark Spread',
-          chapter: p1.folderPath || undefined,
-          editorialRationale: 'Experimental dark gallery composition.',
-          spreadOverrides: { backgroundColor: '#121214', cssClass: 'page-dark' },
-          items: [
-            makeItem(p1, project, 0, 0, 50, 100, true, 1, 'left-page'),
-            makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 2),
-          ],
-        },
-      });
-    } else {
-      const [p1, p2, p3] = exp.ph;
-      const r1 = fitRectInBox(p1, project, 4, 10, 44, 78, spreadWMm, heightMm, 'left');
-      const r2 = fitRectInBox(p2, project, 36, 46, 26, 42, spreadWMm, heightMm, 'center');
-      const r3 = fitRectInBox(p3, project, 63, 12, 32, 60, spreadWMm, heightMm, 'right');
-      addCandidate({
-        id: `sug_${crypto.randomUUID().slice(0, 8)}`,
-        category: 'experimental',
-        title: `Cross-Gutter Trio · ${p1.folderPath || p1.filename}`,
-        reason: `Overlapping cross-gutter rhythm breaks standard margins with dynamic visual layering.`,
-        score: exp.score,
-        anchorFolder: p1.folderPath || 'Library Root',
-        anchorTimestamp: p1.sortTimestamp,
-        spread: {
-          id: `sp_${crypto.randomUUID().slice(0, 8)}`,
-          index: 0,
-          kind: 'spread',
-          title: 'Experimental Cross-Gutter',
-          chapter: p1.folderPath || undefined,
-          editorialRationale: 'Experimental layered cross-gutter triptych.',
-          items: [
-            makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1),
-            makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 3),
-            makeItem(p3, project, r3.x, r3.y, r3.w, r3.h, false, 2),
-          ],
-        },
-      });
-    }
-  }
+  // Experimental: 5 Full-Side + Matched Colored-Background Split Spreads (alternating Left vs Right full-page)
+  const usedSplitAnchors = new Set<string>();
+  const splitCandidates = [...bgPicks];
+  let splitAdded = 0;
 
-  // 1g. Blurred Twin Backgrounds for all Favourites (1-page) & Spread-marked (2-page) photos
-  const blurTargets = photos.filter(
-    (ph) => ph.priority === 'hero' || ph.priority === 'favourite' || ph.favourite
-  );
-  for (const ph of blurTargets) {
-    const isHero = ph.priority === 'hero';
-    const targetW = isHero ? spreadWMm : widthMm;
-    const rect = isHero
-      ? fitRectInBox(ph, project, 11, 11, 78, 78, targetW, heightMm, 'center')
-      : fitRectInBox(ph, project, 13, 13, 74, 74, targetW, heightMm, 'center');
+  for (const anchor of splitCandidates) {
+    if (usedSplitAnchors.has(anchor.ph.id)) continue;
+    const pFull = anchor.ph;
+    const partner =
+      photos.find(
+        (q) =>
+          q.id !== pFull.id &&
+          !usedSplitAnchors.has(q.id) &&
+          (q.folderPath === pFull.folderPath || colorDistance(q, pFull) < 120)
+      ) || photos.find((q) => q.id !== pFull.id);
+    if (!partner) continue;
+
+    usedSplitAnchors.add(pFull.id);
+    const bleedOnLeft = splitAdded % 2 === 0;
+    const matchedBg = makeSplitMatchedGround(pFull, splitAdded);
+    const boxX = bleedOnLeft ? 57 : 7;
+    const rInset = fitRectInBox(partner, project, boxX, 18, 36, 64, spreadWMm, heightMm, 'center');
+
+    const fullItem = bleedOnLeft
+      ? makeItem(pFull, project, 0, 0, 50, 100, true, 1, 'left-page')
+      : makeItem(pFull, project, 50, 0, 50, 100, true, 1, 'right-page');
+    const insetItem = makeItem(partner, project, rInset.x, rInset.y, rInset.w, rInset.h, false, 2);
+
     addCandidate({
       id: `sug_${crypto.randomUUID().slice(0, 8)}`,
-      category: 'blurred-background',
-      title: `${ph.filename} — Blurred Twin Background`,
-      reason: isHero
-        ? '2-page spread photo centered over a softly blurred full-bleed background of the same image.'
-        : 'Favourite solo plate centered over a softly blurred full-bleed background of the same image.',
-      score: isHero ? 95 : 92,
-      anchorFolder: ph.folderPath || 'Library Root',
-      anchorTimestamp: ph.sortTimestamp,
+      category: 'experimental',
+      title: `Split Color Match · ${pFull.filename} + ${partner.filename}`,
+      reason: `${
+        bleedOnLeft ? 'Left' : 'Right'
+      } full-page plate paired with a ${matchedBg} colored opposite page sampled directly from ${pFull.filename}'s palette.`,
+      score: Math.min(97, 86 + Math.max(0, 5 - splitAdded)),
+      anchorFolder: pFull.folderPath || 'Library Root',
+      anchorTimestamp: pFull.sortTimestamp,
       spread: {
         id: `sp_${crypto.randomUUID().slice(0, 8)}`,
         index: 0,
-        kind: isHero ? 'spread' : 'single-right',
-        title: `${ph.filename} · Blurred Background`,
-        chapter: ph.folderPath || undefined,
-        editorialRationale: 'Centered frame over a blurred duplicate of itself.',
-        blurredBackground: {
-          enabled: true,
-          photoId: ph.id,
-          blurAmount: 28,
-          noiseAmount: 22,
-          noiseScale: 1.4,
-          saturation: 110,
-        },
-        items: [makeItem(ph, project, rect.x, rect.y, rect.w, rect.h, false, 2)],
+        kind: 'spread',
+        title: `Matched Color Split · ${pFull.folderPath || pFull.filename}`,
+        chapter: pFull.folderPath || undefined,
+        editorialRationale: 'Full-page image opposite a colored page ground sampled directly from it.',
+        spreadOverrides: { backgroundColor: matchedBg },
+        leftPageOverrides: !bleedOnLeft ? { backgroundColor: matchedBg } : undefined,
+        rightPageOverrides: bleedOnLeft ? { backgroundColor: matchedBg } : undefined,
+        items: bleedOnLeft ? [fullItem, insetItem] : [insetItem, fullItem],
+      },
+    });
+    splitAdded++;
+    if (splitAdded >= 5) break;
+  }
+
+  // Plus 1 Cross-Gutter experimental trio if available
+  const overlapExp = experimentalList.find((e) => e.mode === 'overlap-trio');
+  if (overlapExp) {
+    const [p1, p2, p3] = overlapExp.ph;
+    const r1 = fitRectInBox(p1, project, 4, 10, 44, 78, spreadWMm, heightMm, 'left');
+    const r2 = fitRectInBox(p2, project, 36, 46, 26, 42, spreadWMm, heightMm, 'center');
+    const r3 = fitRectInBox(p3, project, 63, 12, 32, 60, spreadWMm, heightMm, 'right');
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'experimental',
+      title: `Cross-Gutter Trio · ${p1.folderPath || p1.filename}`,
+      reason: `Overlapping cross-gutter rhythm breaks standard margins with dynamic visual layering.`,
+      score: overlapExp.score,
+      anchorFolder: p1.folderPath || 'Library Root',
+      anchorTimestamp: p1.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: 'Experimental Cross-Gutter',
+        chapter: p1.folderPath || undefined,
+        editorialRationale: 'Experimental layered cross-gutter triptych.',
+        items: [
+          makeItem(p1, project, r1.x, r1.y, r1.w, r1.h, false, 1),
+          makeItem(p2, project, r2.x, r2.y, r2.w, r2.h, false, 3),
+          makeItem(p3, project, r3.x, r3.y, r3.w, r3.h, false, 2),
+        ],
       },
     });
   }

@@ -11,6 +11,7 @@ import type {
   PrintValidationReport,
   SpreadPhotoItem,
 } from '../src/types/studio.ts';
+import { normalizeUserRotationDeg, readOrientedImageBuffer } from './scanner.ts';
 
 const MM_TO_PT = 72 / 25.4;
 
@@ -224,16 +225,17 @@ async function renderCroppedPrintJpeg(
 ): Promise<Buffer> {
   const crop = item.crop || { x: 0, y: 0, width: 1, height: 1, rotation: 0, scale: 1, offsetX: 0, offsetY: 0 };
 
-  // Stage 1: Materialize EXIF auto-orientation so subsequent extract/rotate see true upright pixel bounds.
+  // Stage 1: Materialize EXIF auto-orientation + user manual 90° rotation so subsequent extract/rotate see true upright pixel bounds.
   // Chaining .rotate() and .rotate(angle) on a single sharp instance causes sharp to overwrite EXIF orientation
   // and execute rotation BEFORE extract(), triggering "extract_area: bad extract area".
-  const oriented = await sharp(photo.absolutePath, { failOn: 'none' })
-    .rotate()
-    .toBuffer({ resolveWithObject: true });
+  const oriented = await readOrientedImageBuffer(
+    photo.absolutePath,
+    normalizeUserRotationDeg(photo.userRotationDeg)
+  );
 
-  let stageBuf = oriented.data;
-  let stageW = Math.max(2, oriented.info.width);
-  let stageH = Math.max(2, oriented.info.height);
+  let stageBuf = oriented.buffer;
+  let stageW = Math.max(2, oriented.width);
+  let stageH = Math.max(2, oriented.height);
 
   // Stage 2: Normalized crop extraction with strict pixel bounds clamping
   const cx = Math.max(0, Math.min(0.99, Number.isFinite(crop.x) ? crop.x : 0));
@@ -300,9 +302,12 @@ async function renderBlurredBackgroundJpeg(
   const outW = maxW;
   const outH = Math.max(120, Math.round(outW * ratio));
 
-  // Scale slightly above 1.0 before blurring to avoid edge vignetting, then crop cleanly
-  let pipeline = sharp(photo.absolutePath, { failOn: 'none' })
-    .rotate()
+  const oriented = await readOrientedImageBuffer(
+    photo.absolutePath,
+    normalizeUserRotationDeg(photo.userRotationDeg)
+  );
+
+  let pipeline = sharp(oriented.buffer, { failOn: 'none' })
     .resize({
       width: outW,
       height: outH,
@@ -316,7 +321,7 @@ async function renderBlurredBackgroundJpeg(
   // Scale CSS blur radius to match output resolution cleanly
   const sigma = Math.max(0, (effect.blurAmount * (outW / 900)) * 0.65);
   if (sigma >= 0.35) {
-    pipeline = pipeline.blur(Math.min(100, sigma));
+    pipeline = pipeline.blur(Math.min(200, sigma));
   }
 
   let baseBuf = await pipeline.png().toBuffer();

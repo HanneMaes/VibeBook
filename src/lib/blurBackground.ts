@@ -2,7 +2,7 @@ import type React from 'react';
 import type { BlurredBackgroundEffect, BookProject, CropState, LibraryPhoto } from '../types/studio';
 
 export const DEFAULT_BLUR_SETTINGS = {
-  blurAmount: 28,
+  blurAmount: 70,
   noiseAmount: 22,
   noiseScale: 1.4,
   saturation: 110,
@@ -24,10 +24,10 @@ export function getBlurredBgImgStyle(
   const satPct = Math.max(0, Math.min(250, bg.saturation));
   return {
     position: 'absolute',
-    left: '-12%',
-    top: '-12%',
-    width: '124%',
-    height: '124%',
+    left: '-22%',
+    top: '-22%',
+    width: '144%',
+    height: '144%',
     objectFit: 'cover',
     filter: `blur(${blurPx.toFixed(1)}px) saturate(${satPct}%)`,
     transform: 'translateZ(0)',

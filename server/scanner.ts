@@ -12,7 +12,12 @@ import type {
   LibraryPhoto,
   PhotoOrientation,
 } from '../src/types/studio.ts';
-import { THUMBS_DIR, loadLibrary, saveLibrary } from './storage.ts';
+import {
+  THUMBS_DIR,
+  loadLibrary,
+  saveLibrary,
+  syncLibrarySnapshotToSavedProjects,
+} from './storage.ts';
 
 const SUPPORTED_EXTS = new Set([
   '.jpg',
@@ -81,26 +86,75 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-async function analyzeImagePixels(
+export function normalizeUserRotationDeg(deg: unknown): 0 | 90 | 180 | 270 {
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return 0;
+  const normalized = (((Math.round(deg / 90) * 90) % 360) + 360) % 360;
+  if (normalized === 90 || normalized === 180 || normalized === 270) return normalized;
+  return 0;
+}
+
+export async function readOrientedImageBuffer(
+  filePath: string,
+  userRotationDeg = 0
+): Promise<{
+  buffer: Buffer;
+  width: number;
+  height: number;
+  orientationCode?: number;
+  format?: string;
+  hasAlpha?: boolean;
+}> {
+  const rawMeta = await sharp(filePath, { failOn: 'none' }).metadata();
+  const rot = normalizeUserRotationDeg(userRotationDeg);
+
+  // Stage 1: Materialize EXIF auto-orientation cleanly before any manual 90-degree step.
+  // Never chain .rotate().rotate(deg) on one Sharp instance, as Sharp overwrites EXIF orientation.
+  const stage1 = await sharp(filePath, { failOn: 'none' })
+    .rotate()
+    .toBuffer({ resolveWithObject: true });
+
+  let finalBuf = stage1.data;
+  let width = Math.max(1, stage1.info.width || rawMeta.width || 1000);
+  let height = Math.max(1, stage1.info.height || rawMeta.height || 1000);
+
+  if (rot !== 0) {
+    const stage2 = await sharp(finalBuf)
+      .rotate(rot)
+      .toBuffer({ resolveWithObject: true });
+    finalBuf = stage2.data;
+    width = Math.max(1, stage2.info.width || width);
+    height = Math.max(1, stage2.info.height || height);
+  }
+
+  return {
+    buffer: finalBuf,
+    width,
+    height,
+    orientationCode: rawMeta.orientation,
+    format: rawMeta.format,
+    hasAlpha: rawMeta.hasAlpha,
+  };
+}
+
+export async function analyzeImagePixels(
   filePath: string,
   thumbPath: string,
-  generateThumb: boolean
+  generateThumb: boolean,
+  userRotationDeg = 0
 ): Promise<{
   width: number;
   height: number;
   orientation: PhotoOrientation;
+  orientationCode?: number;
   dhash: string;
   dominantColors: string[];
   colorTemperature: ColorTemperature;
   avgLuminance: number;
 }> {
-  const img = sharp(filePath, { failOn: 'none' }).rotate();
-  const meta = await img.metadata();
-  const isRotated90 = Boolean(meta.orientation && meta.orientation >= 5 && meta.orientation <= 8);
-  const rawW = meta.width || 1000;
-  const rawH = meta.height || 1000;
-  const width = isRotated90 ? rawH : rawW;
-  const height = isRotated90 ? rawW : rawH;
+  const oriented = await readOrientedImageBuffer(filePath, userRotationDeg);
+  const img = sharp(oriented.buffer, { failOn: 'none' });
+  const width = oriented.width;
+  const height = oriented.height;
 
   let orientation: PhotoOrientation = 'square';
   if (width > height * 1.06) orientation = 'landscape';
@@ -192,6 +246,7 @@ async function analyzeImagePixels(
     width,
     height,
     orientation,
+    orientationCode: oriented.orientationCode,
     dhash,
     dominantColors,
     colorTemperature,
@@ -202,6 +257,7 @@ async function analyzeImagePixels(
 async function readExif(filePath: string): Promise<ExifMetadata> {
   try {
     const parsed = await exifr.parse(filePath, {
+      translateValues: false,
       pick: [
         'DateTimeOriginal',
         'CreateDate',
@@ -322,16 +378,26 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
 
     if (existing) {
       const thumbPath = path.join(THUMBS_DIR, `${existing.id}.jpg`);
+      const userRot = normalizeUserRotationDeg(existing.userRotationDeg);
       let orientationMismatch = false;
-      if (existing.exif?.orientationCode && existing.exif.orientationCode >= 5 && existing.exif.orientationCode <= 8) {
-        try {
-          const rawMeta = await sharp(abs, { failOn: 'none' }).metadata();
-          if (rawMeta.width && rawMeta.height && existing.width === rawMeta.width && rawMeta.width !== rawMeta.height) {
+      try {
+        const rawMeta = await sharp(abs, { failOn: 'none' }).metadata();
+        const rawCode = rawMeta.orientation;
+        const exifSwap = Boolean(rawCode && rawCode >= 5 && rawCode <= 8);
+        const userSwap = userRot === 90 || userRot === 270;
+        const netSwap = exifSwap !== userSwap;
+        if (rawMeta.width && rawMeta.height) {
+          const expectedW = netSwap ? rawMeta.height : rawMeta.width;
+          const expectedH = netSwap ? rawMeta.width : rawMeta.height;
+          if (existing.width !== expectedW || existing.height !== expectedH) {
             orientationMismatch = true;
           }
-        } catch {
-          // ignore
         }
+        if (rawCode && rawCode >= 2 && rawCode <= 8 && existing.exif?.orientationCode !== rawCode) {
+          orientationMismatch = true;
+        }
+      } catch {
+        // ignore
       }
       const needsReprocess =
         existing.fileSize !== stat.size ||
@@ -342,7 +408,10 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
       if (needsReprocess) {
         const sha256Prefix = await computeSha256Prefix(abs, stat.size);
         const exif = await readExif(abs);
-        const pixels = await analyzeImagePixels(abs, thumbPath, true);
+        const pixels = await analyzeImagePixels(abs, thumbPath, true, userRot);
+        if (pixels.orientationCode && !exif.orientationCode) {
+          exif.orientationCode = pixels.orientationCode;
+        }
         existing.fileSize = stat.size;
         existing.mtimeMs = stat.mtimeMs;
         existing.sha256Prefix = sha256Prefix;
@@ -355,6 +424,8 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
         existing.colorTemperature = pixels.colorTemperature;
         existing.avgLuminance = pixels.avgLuminance;
         existing.exif = exif;
+        existing.userRotationDeg = userRot === 0 ? undefined : userRot;
+        existing.thumbVersion = (existing.thumbVersion || 0) + 1;
         existing.sortTimestamp = exif.dateTaken || new Date(stat.mtimeMs).toISOString();
       }
       existing.relativePath = rel;
@@ -368,6 +439,9 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
       const exif = await readExif(abs);
       const tempThumb = path.join(THUMBS_DIR, `tmp_${crypto.randomBytes(6).toString('hex')}.jpg`);
       const pixels = await analyzeImagePixels(abs, tempThumb, false);
+      if (pixels.orientationCode && !exif.orientationCode) {
+        exif.orientationCode = pixels.orientationCode;
+      }
       unmatchedFiles.push({
         absolutePath: abs,
         relativePath: rel,
@@ -413,7 +487,12 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
       missingPhoto.candidateMatches = undefined;
       const thumbPath = path.join(THUMBS_DIR, `${missingPhoto.id}.jpg`);
       if (!fs.existsSync(thumbPath)) {
-        await analyzeImagePixels(target.absolutePath, thumbPath, true);
+        await analyzeImagePixels(
+          target.absolutePath,
+          thumbPath,
+          true,
+          normalizeUserRotationDeg(missingPhoto.userRotationDeg)
+        );
       }
       reconnectedCount++;
       continue;
@@ -640,4 +719,112 @@ export function findLibraryDuplicates(db: LibraryDatabase): {
   groups.sort((a, b) => (a.kind === b.kind ? b.photoIds.length - a.photoIds.length : a.kind === 'exact' ? -1 : 1));
   return { groups, totalDuplicatePhotos };
 }
+
+export async function rotateLibraryPhoto90(
+  photoId: string,
+  deltaDeg: -90 | 90
+): Promise<LibraryPhoto> {
+  const db = loadLibrary();
+  const photo = db.photos[photoId];
+  if (!photo) {
+    throw new Error('Photograph not found in library.');
+  }
+  if (!fs.existsSync(photo.absolutePath)) {
+    throw new Error('Original photograph file is missing on disk.');
+  }
+
+  const prevRot = normalizeUserRotationDeg(photo.userRotationDeg);
+  const nextRot = normalizeUserRotationDeg(prevRot + deltaDeg);
+  const thumbPath = path.join(THUMBS_DIR, `${photo.id}.jpg`);
+  const pixels = await analyzeImagePixels(photo.absolutePath, thumbPath, true, nextRot);
+
+  photo.userRotationDeg = nextRot === 0 ? undefined : nextRot;
+  photo.width = pixels.width;
+  photo.height = pixels.height;
+  photo.aspectRatio = Number((pixels.width / Math.max(1, pixels.height)).toFixed(4));
+  photo.orientation = pixels.orientation;
+  photo.dhash = pixels.dhash;
+  photo.dominantColors = pixels.dominantColors;
+  photo.colorTemperature = pixels.colorTemperature;
+  photo.avgLuminance = pixels.avgLuminance;
+  photo.thumbVersion = (photo.thumbVersion || 0) + 1;
+  if (pixels.orientationCode && !photo.exif?.orientationCode) {
+    photo.exif = { ...(photo.exif || {}), orientationCode: pixels.orientationCode };
+  }
+
+  saveLibrary(db);
+  syncLibrarySnapshotToSavedProjects(db);
+  return photo;
+}
+
+export async function repairLibraryExifOrientations(): Promise<number> {
+  const db = loadLibrary();
+  let repairedCount = 0;
+
+  for (const photo of Object.values(db.photos)) {
+    if (photo.status !== 'online' || !fs.existsSync(photo.absolutePath)) continue;
+    try {
+      const rawMeta = await sharp(photo.absolutePath, { failOn: 'none' }).metadata();
+      const rawCode = rawMeta.orientation;
+      const userRot = normalizeUserRotationDeg(photo.userRotationDeg);
+      const exifSwap = Boolean(rawCode && rawCode >= 5 && rawCode <= 8);
+      const userSwap = userRot === 90 || userRot === 270;
+      const netSwap = exifSwap !== userSwap;
+
+      const expectedW = rawMeta.width && rawMeta.height ? (netSwap ? rawMeta.height : rawMeta.width) : photo.width;
+      const expectedH = rawMeta.width && rawMeta.height ? (netSwap ? rawMeta.width : rawMeta.height) : photo.height;
+      const thumbPath = path.join(THUMBS_DIR, `${photo.id}.jpg`);
+      const thumbMissing = !fs.existsSync(thumbPath);
+
+      let thumbDimMismatch = false;
+      if (!thumbMissing && expectedW !== expectedH) {
+        try {
+          const thumbMeta = await sharp(thumbPath, { failOn: 'none' }).metadata();
+          if (thumbMeta.width && thumbMeta.height) {
+            const expectedLandscape = expectedW > expectedH;
+            const thumbLandscape = thumbMeta.width > thumbMeta.height;
+            if (expectedLandscape !== thumbLandscape) {
+              thumbDimMismatch = true;
+            }
+          }
+        } catch {
+          thumbDimMismatch = true;
+        }
+      }
+
+      const needsRepair =
+        thumbMissing ||
+        thumbDimMismatch ||
+        photo.width !== expectedW ||
+        photo.height !== expectedH ||
+        (Boolean(rawCode && rawCode >= 2 && rawCode <= 8) && photo.exif?.orientationCode !== rawCode);
+
+      if (!needsRepair) continue;
+
+      const pixels = await analyzeImagePixels(photo.absolutePath, thumbPath, true, userRot);
+      photo.width = pixels.width;
+      photo.height = pixels.height;
+      photo.aspectRatio = Number((pixels.width / Math.max(1, pixels.height)).toFixed(4));
+      photo.orientation = pixels.orientation;
+      photo.dhash = pixels.dhash;
+      photo.dominantColors = pixels.dominantColors;
+      photo.colorTemperature = pixels.colorTemperature;
+      photo.avgLuminance = pixels.avgLuminance;
+      photo.thumbVersion = (photo.thumbVersion || 0) + 1;
+      if (rawCode && rawCode >= 1 && rawCode <= 8) {
+        photo.exif = { ...(photo.exif || {}), orientationCode: rawCode };
+      }
+      repairedCount++;
+    } catch {
+      // ignore single bad file during startup check
+    }
+  }
+
+  if (repairedCount > 0) {
+    saveLibrary(db);
+    syncLibrarySnapshotToSavedProjects(db);
+  }
+  return repairedCount;
+}
+
 

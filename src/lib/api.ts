@@ -96,6 +96,19 @@ export const api = {
     );
   },
 
+  rotateLibraryPhoto: async (
+    photoId: string,
+    direction: 'left' | 'right'
+  ): Promise<LibraryPhoto> => {
+    return handleJson(
+      await fetch(`/api/library/photos/${encodeURIComponent(photoId)}/rotate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ direction }),
+      })
+    );
+  },
+
   resolvePhotoReference: async (
     photoId: string,
     payload: { action: 'relink' | 'remove'; targetPath?: string }

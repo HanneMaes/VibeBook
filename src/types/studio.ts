@@ -59,6 +59,8 @@ export interface LibraryPhoto {
   priority: PhotoPriority;
   userNotes: string;
   status: PhotoStatus;
+  userRotationDeg?: 0 | 90 | 180 | 270;
+  thumbVersion?: number;
   candidateMatches?: CandidateMatch[];
 }
 

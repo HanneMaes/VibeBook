@@ -356,7 +356,11 @@ export function loadProject(projectId: string): BookProject | null {
   return loaded ? loaded.project : null;
 }
 
-export function saveProject(project: BookProject, overrideLibrary?: LibraryDatabase): BookProject {
+export function saveProject(
+  project: BookProject,
+  overrideLibrary?: LibraryDatabase,
+  options?: { preserveUpdatedAt?: string }
+): BookProject {
   if (!/^[a-zA-Z0-9_-]+$/.test(project.id)) {
     throw new Error('Invalid project ID');
   }
@@ -369,16 +373,37 @@ export function saveProject(project: BookProject, overrideLibrary?: LibraryDatab
   const currentDb = overrideLibrary ?? loadLibrary();
   const isCurrentDbEmpty =
     currentDb.rootFolders.length === 0 && Object.keys(currentDb.photos).length === 0;
-  const existingSnapshot = !overrideLibrary && isCurrentDbEmpty
+  const hasTestRoot = currentDb.rootFolders.some((r) => r.id === 'root_test_project');
+  const needExistingSnapshot =
+    !overrideLibrary &&
+    (isCurrentDbEmpty || (project.id === 'proj_test_project' && !hasTestRoot));
+  const existingSnapshot = needExistingSnapshot
     ? loadProjectBundle(project.id)?.librarySnapshot
     : undefined;
-  const librarySnapshot = existingSnapshot ?? currentDb;
+  let librarySnapshot = existingSnapshot ?? currentDb;
+
+  if (project.id === 'proj_test_project' && !overrideLibrary && hasTestRoot) {
+    // Keep TEST PROJECT bundle self-contained with only its own sample photos unless user selected others
+    const sampleRoot = currentDb.rootFolders.find((r) => r.id === 'root_test_project');
+    const selectedSet = new Set(project.selectedPhotoIds);
+    const scopedPhotos: LibraryDatabase['photos'] = {};
+    for (const [id, ph] of Object.entries(currentDb.photos)) {
+      if (ph.rootFolderId === 'root_test_project' || selectedSet.has(id)) {
+        scopedPhotos[id] = ph;
+      }
+    }
+    librarySnapshot = {
+      version: currentDb.version,
+      rootFolders: sampleRoot ? [sampleRoot] : currentDb.rootFolders,
+      photos: scopedPhotos,
+    };
+  }
 
   const cleanProject = stripBundleToProject(project);
   const updated: BookProject = {
     ...cleanProject,
     autosavePath: targetPath,
-    updatedAt: new Date().toISOString(),
+    updatedAt: options?.preserveUpdatedAt || new Date().toISOString(),
   };
 
   const singleFileBundle: SavedBookBundle = {
@@ -399,12 +424,46 @@ export function saveProject(project: BookProject, overrideLibrary?: LibraryDatab
 export function syncLibrarySnapshotToSavedProjects(db: LibraryDatabase): void {
   const downloadsDir = ensureDownloadsDirectory();
   if (!downloadsDir) return;
+  const hasTestRoot = db.rootFolders.some((r) => r.id === 'root_test_project');
   for (const { bundle, filePath } of scanAllSavedBundles()) {
     try {
+      if (bundle.id === 'proj_test_project') {
+        if (!hasTestRoot) continue;
+        const sampleRoot = db.rootFolders.find((r) => r.id === 'root_test_project');
+        const scopedPhotos: LibraryDatabase['photos'] = {};
+        for (const [id, ph] of Object.entries(db.photos)) {
+          if (ph.rootFolderId === 'root_test_project') {
+            scopedPhotos[id] = ph;
+          }
+        }
+        const testBundle: SavedBookBundle = {
+          ...bundle,
+          vibebookFileVersion: 2,
+          librarySnapshot: {
+            version: db.version,
+            rootFolders: sampleRoot ? [sampleRoot] : [],
+            photos: scopedPhotos,
+          },
+        };
+        writeJsonAtomic(filePath, testBundle);
+        continue;
+      }
+
+      // Keep real user project snapshots free of temporary TEST PROJECT sample photos
+      const realDb: LibraryDatabase = hasTestRoot
+        ? {
+            version: db.version,
+            rootFolders: db.rootFolders.filter((r) => r.id !== 'root_test_project'),
+            photos: Object.fromEntries(
+              Object.entries(db.photos).filter(([, ph]) => ph.rootFolderId !== 'root_test_project')
+            ),
+          }
+        : db;
+
       const updatedBundle: SavedBookBundle = {
         ...bundle,
         vibebookFileVersion: 2,
-        librarySnapshot: db,
+        librarySnapshot: realDb,
       };
       writeJsonAtomic(filePath, updatedBundle);
     } catch {
@@ -423,27 +482,72 @@ export function activateProjectFromDownloads(projectId: string): {
   const db = loadLibrary();
   const snap = loaded.librarySnapshot;
   let dbChanged = false;
+  const sampleDir = path.resolve(process.cwd(), 'sample-test-project');
 
   if (snap) {
     const existingRootIds = new Set(db.rootFolders.map((r) => r.id));
     const existingRootPaths = new Set(db.rootFolders.map((r) => path.resolve(r.path)));
     for (const root of snap.rootFolders || []) {
-      if (!existingRootIds.has(root.id) && !existingRootPaths.has(path.resolve(root.path))) {
+      const resolvedRootPath =
+        root.id === 'root_test_project' && fs.existsSync(sampleDir)
+          ? sampleDir
+          : path.resolve(root.path);
+      if (root.id === 'root_test_project') {
+        const existingTestRoot = db.rootFolders.find((r) => r.id === 'root_test_project');
+        if (!existingTestRoot) {
+          db.rootFolders.push({ ...root, path: resolvedRootPath });
+          existingRootIds.add(root.id);
+          existingRootPaths.add(resolvedRootPath);
+          dbChanged = true;
+        } else if (path.resolve(existingTestRoot.path) !== resolvedRootPath) {
+          existingTestRoot.path = resolvedRootPath;
+          dbChanged = true;
+        }
+        continue;
+      }
+      if (!existingRootIds.has(root.id) && !existingRootPaths.has(resolvedRootPath)) {
         db.rootFolders.push(root);
         existingRootIds.add(root.id);
-        existingRootPaths.add(path.resolve(root.path));
+        existingRootPaths.add(resolvedRootPath);
         dbChanged = true;
       }
     }
 
     const dbWasEmpty = Object.keys(db.photos).length === 0;
-    for (const [photoId, snapPhoto] of Object.entries(snap.photos || {})) {
-      if (!db.photos[photoId]) {
+    for (const [photoId, rawSnapPhoto] of Object.entries(snap.photos || {})) {
+      let snapPhoto = rawSnapPhoto;
+      if (snapPhoto.rootFolderId === 'root_test_project' && fs.existsSync(sampleDir)) {
+        const rehydratedAbs = snapPhoto.relativePath
+          ? path.join(sampleDir, snapPhoto.relativePath)
+          : snapPhoto.absolutePath;
+        if (fs.existsSync(rehydratedAbs)) {
+          snapPhoto = {
+            ...snapPhoto,
+            absolutePath: rehydratedAbs,
+            status: 'online',
+          };
+        }
+      }
+      if (!db.photos[photoId] || dbWasEmpty || snapPhoto.rootFolderId === 'root_test_project') {
         db.photos[photoId] = snapPhoto;
         dbChanged = true;
-      } else if (dbWasEmpty) {
-        db.photos[photoId] = snapPhoto;
-        dbChanged = true;
+      }
+    }
+  }
+
+  // If switching away from TEST PROJECT to a real project that doesn't use sample photos,
+  // remove root_test_project from the active library so real books stay spotless.
+  if (projectId !== 'proj_test_project') {
+    const usesSample = loaded.project.selectedPhotoIds.some((id) => id.startsWith('ph_test_'));
+    if (!usesSample) {
+      const beforeRoots = db.rootFolders.length;
+      db.rootFolders = db.rootFolders.filter((r) => r.id !== 'root_test_project');
+      if (db.rootFolders.length !== beforeRoots) dbChanged = true;
+      for (const [id, ph] of Object.entries(db.photos)) {
+        if (ph.rootFolderId === 'root_test_project') {
+          delete db.photos[id];
+          dbChanged = true;
+        }
       }
     }
   }

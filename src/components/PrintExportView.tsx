@@ -10,18 +10,22 @@ import {
 } from 'lucide-react';
 import type {
   BookProject,
+  LibraryPhoto,
   PdfExportOptions,
   PrintValidationReport,
 } from '../types/studio';
 import { api } from '../lib/api';
+import { getThumbUrl } from '../lib/mediaUrl';
 
 interface PrintExportViewProps {
   project: BookProject;
+  photosMap?: Record<string, LibraryPhoto>;
   onJumpToSpread: (spreadIndex: number) => void;
 }
 
 export const PrintExportView: React.FC<PrintExportViewProps> = ({
   project,
+  photosMap,
   onJumpToSpread,
 }) => {
   const [options, setOptions] = useState<PdfExportOptions>({
@@ -271,7 +275,7 @@ export const PrintExportView: React.FC<PrintExportViewProps> = ({
                           }}
                         >
                           <img
-                            src={`/api/media/thumb/${it.photoId}`}
+                            src={getThumbUrl(photosMap?.[it.photoId], it.photoId)}
                             alt=""
                             className={`h-full w-full ${it.fullBleed ? 'object-cover' : 'object-contain'}`}
                           />

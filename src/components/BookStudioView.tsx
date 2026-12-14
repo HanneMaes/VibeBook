@@ -33,6 +33,7 @@ import type {
   VisualStylePreset,
 } from '../types/studio';
 import { scopeBookCss } from '../lib/cssScoper';
+import { getOriginalUrl, getThumbUrl } from '../lib/mediaUrl';
 import {
   DEFAULT_BLUR_SETTINGS,
   getBlurredBgImgStyle,
@@ -1754,8 +1755,14 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                               <img
                                 src={
                                   isSpActive
-                                    ? `/api/media/original/${sp.blurredBackground.photoId}`
-                                    : `/api/media/thumb/${sp.blurredBackground.photoId}`
+                                    ? getOriginalUrl(
+                                        photosMap[sp.blurredBackground.photoId],
+                                        sp.blurredBackground.photoId
+                                      )
+                                    : getThumbUrl(
+                                        photosMap[sp.blurredBackground.photoId],
+                                        sp.blurredBackground.photoId
+                                      )
                                 }
                                 alt=""
                                 draggable={false}
@@ -1821,8 +1828,8 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                 item.rotationDeg
                               );
                               const imgSrc = isSpActive
-                                ? `/api/media/original/${photo?.id}`
-                                : `/api/media/thumb/${photo?.id}`;
+                                ? getOriginalUrl(photo, item.photoId)
+                                : getThumbUrl(photo, item.photoId);
 
                               return (
                                 <div
@@ -2258,7 +2265,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                 >
                   <div className="relative h-14 w-full overflow-hidden rounded-xs bg-[#EFEFED]">
                     <img
-                      src={`/api/media/thumb/${photo.id}`}
+                      src={getThumbUrl(photo)}
                       alt={photo.filename}
                       className="h-full w-full object-contain"
                     />
@@ -2738,7 +2745,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                         <input
                           type="range"
                           min={0}
-                          max={80}
+                          max={150}
                           step={1}
                           value={currentBg.blurAmount}
                           onChange={(e) => updateBlurBg({ blurAmount: Number(e.target.value) })}

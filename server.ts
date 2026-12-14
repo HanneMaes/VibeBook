@@ -27,9 +27,19 @@ import {
   saveProject,
   syncLibrarySnapshotToSavedProjects,
 } from './server/storage.ts';
-import { findLibraryDuplicates, scanRootFolder } from './server/scanner.ts';
+import sharp from 'sharp';
+import {
+  analyzeImagePixels,
+  findLibraryDuplicates,
+  normalizeUserRotationDeg,
+  readOrientedImageBuffer,
+  repairLibraryExifOrientations,
+  rotateLibraryPhoto90,
+  scanRootFolder,
+} from './server/scanner.ts';
 import { generateBookLayoutProposal } from './server/layout-engine.ts';
 import { generateProjectPdf, validateProjectForPrint } from './server/pdf-exporter.ts';
+import { ensureSampleTestProjectSeeded } from './server/sample-project.ts';
 
 dotenv.config();
 
@@ -48,6 +58,8 @@ function isInsideRoot(targetPath: string, rootPaths: string[]): boolean {
 
 async function startServer(): Promise<void> {
   ensureDirectories();
+  await ensureSampleTestProjectSeeded();
+  await repairLibraryExifOrientations();
   const app = express();
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '15mb' }));
@@ -208,6 +220,21 @@ async function startServer(): Promise<void> {
     res.json(photo);
   });
 
+  app.post('/api/library/photos/:photoId/rotate', async (req, res) => {
+    try {
+      const dir = req.body?.direction;
+      if (dir !== 'left' && dir !== 'right') {
+        res.status(400).json({ error: "direction must be 'left' or 'right'." });
+        return;
+      }
+      const delta = dir === 'left' ? -90 : 90;
+      const updated = await rotateLibraryPhoto90(req.params.photoId, delta);
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   app.post('/api/library/photos/:photoId/resolve', async (req, res) => {
     try {
       const db = loadLibrary();
@@ -266,14 +293,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Media serving directly from disk (never duplicated)
-  app.get('/api/media/thumb/:photoId', (req, res) => {
+  // Media serving directly from disk (with non-destructive EXIF + user rotation applied when needed)
+  app.get('/api/media/thumb/:photoId', async (req, res) => {
     const db = loadLibrary();
     const photo = db.photos[req.params.photoId];
     if (!photo) {
       res.status(404).end();
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const thumbPath = path.join(THUMBS_DIR, `${photo.id}.jpg`);
     if (fs.existsSync(thumbPath)) {
       res.sendFile(thumbPath);
@@ -281,13 +309,27 @@ async function startServer(): Promise<void> {
     }
     const roots = db.rootFolders.map((r) => r.path);
     if (photo.status === 'online' && isInsideRoot(photo.absolutePath, roots) && fs.existsSync(photo.absolutePath)) {
+      try {
+        await analyzeImagePixels(
+          path.resolve(photo.absolutePath),
+          thumbPath,
+          true,
+          normalizeUserRotationDeg(photo.userRotationDeg)
+        );
+        if (fs.existsSync(thumbPath)) {
+          res.sendFile(thumbPath);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
       res.sendFile(path.resolve(photo.absolutePath));
       return;
     }
     res.status(404).end();
   });
 
-  app.get('/api/media/original/:photoId', (req, res) => {
+  app.get('/api/media/original/:photoId', async (req, res) => {
     const db = loadLibrary();
     const photo = db.photos[req.params.photoId];
     if (!photo) {
@@ -299,6 +341,26 @@ async function startServer(): Promise<void> {
     if (!isInsideRoot(resolved, roots) || !fs.existsSync(resolved)) {
       res.status(404).end();
       return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const userRot = normalizeUserRotationDeg(photo.userRotationDeg);
+    try {
+      const meta = await sharp(resolved, { failOn: 'none' }).metadata();
+      const needsOrientMaterialize =
+        userRot !== 0 || Boolean(meta.orientation && meta.orientation >= 2 && meta.orientation <= 8);
+      if (needsOrientMaterialize) {
+        const oriented = await readOrientedImageBuffer(resolved, userRot);
+        if (oriented.format === 'png' && oriented.hasAlpha) {
+          const outPng = await sharp(oriented.buffer).png().toBuffer();
+          res.type('image/png').send(outPng);
+          return;
+        }
+        const outJpg = await sharp(oriented.buffer).jpeg({ quality: 94, mozjpeg: true }).toBuffer();
+        res.type('image/jpeg').send(outJpg);
+        return;
+      }
+    } catch {
+      // fall through to raw sendFile if Sharp fails
     }
     res.sendFile(resolved);
   });
@@ -324,13 +386,14 @@ async function startServer(): Promise<void> {
     res.json(saved);
   });
 
-  app.post('/api/projects/:id/activate', (req, res) => {
+  app.post('/api/projects/:id/activate', async (req, res) => {
     const activated = activateProjectFromDownloads(req.params.id);
     if (!activated) {
       res.status(404).json({ error: 'Save file not found in Downloads.' });
       return;
     }
-    res.json(activated);
+    const repaired = await repairLibraryExifOrientations();
+    res.json(repaired > 0 ? { project: activated.project, library: loadLibrary() } : activated);
   });
 
   app.get('/api/projects/:id', (req, res) => {

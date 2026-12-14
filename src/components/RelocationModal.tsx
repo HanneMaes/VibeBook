@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Check, FolderSearch, Trash2, X } from 'lucide-react';
 import type { LibraryDatabase, LibraryPhoto } from '../types/studio';
 import { api } from '../lib/api';
+import { getThumbUrl } from '../lib/mediaUrl';
 
 interface RelocationModalProps {
   open: boolean;
@@ -98,7 +99,7 @@ export const RelocationModal: React.FC<RelocationModalProps> = ({
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex items-start gap-3">
                     <img
-                      src={`/api/media/thumb/${photo.id}`}
+                      src={getThumbUrl(photo)}
                       alt={photo.filename}
                       className="h-16 w-16 rounded border border-[#E4E4E7] bg-[#E4E4E7] object-cover"
                     />
