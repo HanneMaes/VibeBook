@@ -15,11 +15,11 @@ import type {
 import {
   DEFAULT_BOOK_CSS,
   THUMBS_DIR,
-  activateProjectFromDownloads,
+  activateProjectFromSaveDir,
   createDefaultProject,
   deleteProject,
   ensureDirectories,
-  getDownloadsDir,
+  getProjectSaveDir,
   listProjects,
   loadLibrary,
   loadProject,
@@ -30,6 +30,8 @@ import {
 import sharp from 'sharp';
 import {
   analyzeImagePixels,
+  deduplicateSelectionWithGroups,
+  ensurePhotosHaveBusyness,
   findLibraryDuplicates,
   normalizeUserRotationDeg,
   readOrientedImageBuffer,
@@ -40,6 +42,11 @@ import {
 import { generateBookLayoutProposal } from './server/layout-engine.ts';
 import { generateProjectPdf, validateProjectForPrint } from './server/pdf-exporter.ts';
 import { ensureSampleTestProjectSeeded } from './server/sample-project.ts';
+import {
+  getFontRecordById,
+  listAllKnownFonts,
+  saveUploadedFont,
+} from './server/fonts.ts';
 
 dotenv.config({ quiet: true });
 
@@ -60,7 +67,7 @@ async function startServer(): Promise<void> {
   ensureDirectories();
   const app = express();
   const httpServer = http.createServer(app);
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   const seedReadyPromise = ensureSampleTestProjectSeeded().catch((err) => {
     console.error('Sample project seed warning:', err);
@@ -376,12 +383,12 @@ async function startServer(): Promise<void> {
     res.sendFile(resolved);
   });
 
-  // Book Projects CRUD (backed directly by single save files in Downloads)
+  // Book Projects CRUD (backed directly by single save files in the project root folder)
   app.get('/api/projects', (_req, res) => {
     res.json({
       projects: listProjects(),
       defaultCss: DEFAULT_BOOK_CSS,
-      downloadsDir: getDownloadsDir(),
+      saveDir: getProjectSaveDir(),
     });
   });
 
@@ -398,9 +405,9 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/projects/:id/activate', async (req, res) => {
-    const activated = activateProjectFromDownloads(req.params.id);
+    const activated = activateProjectFromSaveDir(req.params.id);
     if (!activated) {
-      res.status(404).json({ error: 'Save file not found in Downloads.' });
+      res.status(404).json({ error: 'Save file not found in project root folder.' });
       return;
     }
     const repaired = await repairLibraryExifOrientations();
@@ -458,13 +465,55 @@ async function startServer(): Promise<void> {
       }
 
       const db = loadLibrary();
+      const { extraIds, redirectToKeepMap } = deduplicateSelectionWithGroups(
+        db,
+        project.selectedPhotoIds
+      );
+
+      if (project.selectedPhotoIds.length > 0) {
+        const seenSel = new Set<string>();
+        const cleanedSelected: string[] = [];
+        for (const id of project.selectedPhotoIds) {
+          const targetId = extraIds.has(id) ? redirectToKeepMap.get(id) : id;
+          if (!targetId || extraIds.has(targetId) || seenSel.has(targetId)) continue;
+          seenSel.add(targetId);
+          cleanedSelected.push(targetId);
+        }
+        project.selectedPhotoIds = cleanedSelected;
+      }
+
+      if (project.spreadGroups && project.spreadGroups.length > 0) {
+        project.spreadGroups = project.spreadGroups
+          .map((g) => {
+            const seenG = new Set<string>();
+            const nextIds: string[] = [];
+            for (const pid of g.photoIds) {
+              const mapped = extraIds.has(pid) ? redirectToKeepMap.get(pid) : pid;
+              if (!mapped || extraIds.has(mapped) || seenG.has(mapped)) continue;
+              seenG.add(mapped);
+              nextIds.push(mapped);
+            }
+            return { ...g, photoIds: nextIds };
+          })
+          .filter((g) => g.photoIds.length > 0);
+      }
+
       const targetIds =
         project.selectedPhotoIds.length > 0
           ? project.selectedPhotoIds
-          : Object.keys(db.photos);
+          : Object.keys(db.photos).filter((id) => !extraIds.has(id));
       const selectedPhotos = targetIds
+        .filter((id) => !extraIds.has(id))
         .map((id) => db.photos[id])
-        .filter((p): p is NonNullable<typeof p> => Boolean(p) && p.status === 'online');
+        .filter(
+          (p): p is NonNullable<typeof p> =>
+            Boolean(p) && p.status === 'online' && !p.isBackgroundTexture
+        );
+      const bgTextures = Object.values(db.photos).filter(
+        (p) => p.status === 'online' && Boolean(p.isBackgroundTexture)
+      );
+
+      await ensurePhotosHaveBusyness(selectedPhotos);
 
       const editorialStyle = (req.body?.editorialStyle ||
         project.designGuidance.editorialStyle ||
@@ -476,13 +525,18 @@ async function startServer(): Promise<void> {
       const targetSpreadIndices = Array.isArray(req.body?.targetSpreadIndices)
         ? (req.body.targetSpreadIndices as number[])
         : undefined;
+      const excludePhotoIds = Array.isArray(req.body?.excludePhotoIds)
+        ? req.body.excludePhotoIds.filter((id: unknown): id is string => typeof id === 'string')
+        : undefined;
 
       const { proposal, suggestions } = generateBookLayoutProposal({
         project,
         photos: selectedPhotos,
+        bgTextures,
         editorialStyle,
         customDirectionNote,
         targetSpreadIndices,
+        excludePhotoIds,
       });
 
       project.proposals = [proposal];
@@ -522,8 +576,8 @@ async function startServer(): Promise<void> {
       const db = loadLibrary();
       const options: PdfExportOptions = {
         mode: req.body?.mode || 'single-pages',
-        includeCropMarks: req.body?.includeCropMarks !== false,
-        includeBleed: req.body?.includeBleed !== false,
+        includeCropMarks: req.body?.includeCropMarks === true,
+        includeBleed: req.body?.includeBleed === true,
         targetDpi: Number(req.body?.targetDpi || 300),
         jpegQuality: Number(req.body?.jpegQuality || 92),
       };
@@ -536,6 +590,54 @@ async function startServer(): Promise<void> {
         `attachment; filename="${safeTitle}_${options.mode}.pdf"`
       );
       res.send(Buffer.from(pdfBytes));
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  // System & Computer Fonts API
+  app.get('/api/fonts', (_req, res) => {
+    try {
+      res.json({ fonts: listAllKnownFonts() });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/fonts/upload', (req, res) => {
+    try {
+      const { family, fullName, style, ext, base64 } = req.body || {};
+      if (!base64 || typeof base64 !== 'string') {
+        res.status(400).json({ error: 'Font data (base64) is required.' });
+        return;
+      }
+      const buffer = Buffer.from(base64, 'base64');
+      const saved = saveUploadedFont({
+        family: typeof family === 'string' ? family : 'Custom Font',
+        fullName: typeof fullName === 'string' ? fullName : undefined,
+        style: typeof style === 'string' ? style : undefined,
+        ext: typeof ext === 'string' ? ext : undefined,
+        buffer,
+      });
+      res.json({ font: saved });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/fonts/file/:id', (req, res) => {
+    try {
+      const rec = getFontRecordById(req.params.id);
+      if (!rec || !fs.existsSync(rec.filePath)) {
+        res.status(404).json({ error: 'Font not found.' });
+        return;
+      }
+      res.setHeader(
+        'Content-Type',
+        rec.ext === 'otf' ? 'font/otf' : 'font/ttf'
+      );
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(rec.filePath);
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }

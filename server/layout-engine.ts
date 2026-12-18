@@ -11,6 +11,7 @@ import type {
   SpreadPhotoItem,
 } from '../src/types/studio.ts';
 import { DEFAULT_CROP } from './storage.ts';
+import { packBusynessCollage } from '../src/lib/collagePacker.ts';
 
 function hexToRgbTuple(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -154,6 +155,48 @@ function getEffectiveRatio(photo: LibraryPhoto, crop?: CropState): number {
   const cw = crop?.width ?? 1;
   const ch = crop?.height ?? 1;
   return (photo.width * cw) / Math.max(1, photo.height * ch);
+}
+
+function getPhotoBusyness(photo: LibraryPhoto): number {
+  if (typeof photo.visualBusyness === 'number' && Number.isFinite(photo.visualBusyness)) {
+    return photo.visualBusyness;
+  }
+  const colorSpread = Math.min(20, (photo.dominantColors?.length || 1) * 4);
+  return 40 + colorSpread;
+}
+
+function packCollagePhotosIntoBounds(
+  photos: LibraryPhoto[],
+  project: BookProject,
+  bounds: { xPct: number; yPct: number; wPct: number; hPct: number },
+  spreadWMm: number,
+  spreadHMm: number,
+  gapMm: number,
+  variantSeed = 0,
+  zOffset = 0
+): SpreadPhotoItem[] {
+  if (photos.length === 0) return [];
+  const byId = new Map(photos.map((p) => [p.id, p]));
+  const placed = packBusynessCollage({
+    items: photos.map((ph) => ({
+      id: ph.id,
+      aspectRatio: getEffectiveRatio(ph, project.photoOverrides[ph.id]?.crop),
+      busyness: getPhotoBusyness(ph),
+    })),
+    bounds,
+    spreadWMm,
+    spreadHMm,
+    gapMm,
+    variantSeed,
+  });
+
+  return placed
+    .map((box, idx) => {
+      const ph = byId.get(box.id);
+      if (!ph) return null;
+      return makeItem(ph, project, box.xPct, box.yPct, box.wPct, box.hPct, false, zOffset + idx + 1);
+    })
+    .filter((it): it is SpreadPhotoItem => Boolean(it));
 }
 
 function makeItem(
@@ -334,68 +377,32 @@ function buildSpreadItemsForCustomGroup(
     ];
   }
 
-  if (count <= 5) {
-    const boxes =
-      count === 3
-        ? [
-            { x: 4, y: 8, w: 44.5, h: 84 },
-            { x: 51.5, y: 8, w: 44.5, h: 41 },
-            { x: 51.5, y: 51, w: 44.5, h: 41 },
-          ]
-        : count === 4
-        ? [
-            { x: 4, y: 8, w: 21.5, h: 41 },
-            { x: 27, y: 8, w: 21.5, h: 41 },
-            { x: 4, y: 51, w: 44.5, h: 41 },
-            { x: 51.5, y: 8, w: 44.5, h: 84 },
-          ]
-        : [
-            { x: 4, y: 8, w: 21.5, h: 41 },
-            { x: 27, y: 8, w: 21.5, h: 41 },
-            { x: 4, y: 51, w: 44.5, h: 41 },
-            { x: 51.5, y: 8, w: 44.5, h: 41 },
-            { x: 51.5, y: 51, w: 44.5, h: 41 },
-          ];
-    return groupPhotos.map((ph, idx) => {
-      const b = boxes[idx] || boxes[boxes.length - 1];
-      const r = fitRectInBox(ph, project, b.x, b.y, b.w, b.h, spreadWMm, heightMm, 'center');
-      return makeItem(ph, project, r.x, r.y, r.w, r.h, false, idx + 1);
-    });
-  }
-
-  // 6+ photos: clean balanced left-page & right-page grids with zero overlap
   const leftCount = Math.ceil(count / 2);
   const leftPhotos = groupPhotos.slice(0, leftCount);
   const rightPhotos = groupPhotos.slice(leftCount);
-
-  const layoutSide = (
-    sidePhotos: LibraryPhoto[],
-    xStart: number,
-    sideWidth: number,
-    zOffset: number
-  ): SpreadPhotoItem[] => {
-    const n = sidePhotos.length;
-    if (n === 0) return [];
-    const cols = n <= 2 ? 1 : n <= 6 ? 2 : 3;
-    const rows = Math.ceil(n / cols);
-    const padY = 6;
-    const gapX = 1.4;
-    const gapY = 2.0;
-    const cellW = (sideWidth - gapX * (cols - 1)) / cols;
-    const cellH = (100 - padY * 2 - gapY * (rows - 1)) / rows;
-    return sidePhotos.map((ph, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const bx = xStart + col * (cellW + gapX);
-      const by = padY + row * (cellH + gapY);
-      const r = fitRectInBox(ph, project, bx, by, cellW, cellH, spreadWMm, heightMm, 'center');
-      return makeItem(ph, project, r.x, r.y, r.w, r.h, false, zOffset + idx + 1);
-    });
-  };
+  const collageGapMm = Math.max(1.0, Math.min(2.0, (project.globalDesign?.gapMm ?? 8) * 0.2));
 
   return [
-    ...layoutSide(leftPhotos, 3.5, 44.5, 0),
-    ...layoutSide(rightPhotos, 52, 44.5, leftPhotos.length),
+    ...packCollagePhotosIntoBounds(
+      leftPhotos,
+      project,
+      { xPct: 3.4, yPct: 5.5, wPct: 44.8, hPct: 89 },
+      spreadWMm,
+      heightMm,
+      collageGapMm,
+      0,
+      0
+    ),
+    ...packCollagePhotosIntoBounds(
+      rightPhotos,
+      project,
+      { xPct: 51.8, yPct: 5.5, wPct: 44.8, hPct: 89 },
+      spreadWMm,
+      heightMm,
+      collageGapMm,
+      1,
+      leftPhotos.length
+    ),
   ];
 }
 
@@ -715,51 +722,83 @@ export function generateChronologicalFolderBook(
       }
 
       // Case 4: Standard 2-page spread inside this folder
-      // Avoid stranding a single non-Fav photo alone at the end: if remaining === 3 or 5, group the tail cleanly
-      const forceGroupTail =
-        !currentFav &&
-        !nextFav &&
-        !preferSinglePhotoPages &&
-        maxPhotosPerPage >= 2 &&
-        remaining === 3;
+      const perPageMax = preferSinglePhotoPages
+        ? 1
+        : Math.max(1, Math.min(10, Math.round(maxPhotosPerPage || 4)));
 
-      const allowMulti =
-        !currentFav &&
-        !nextFav &&
-        !preferSinglePhotoPages &&
-        maxPhotosPerPage >= 2 &&
-        remaining >= 3 &&
-        (forceGroupTail || localStep % 3 !== 0);
-
-      let desiredMulti =
-        maxPhotosPerPage >= 4
-          ? localStep % 4 === 3
-            ? 5
-            : 4
-          : Math.min(4, maxPhotosPerPage + 1);
-      if (forceGroupTail) {
-        desiredMulti = 3;
+      // Count how many consecutive non-hero photos are available starting at cursor
+      let stdRun = 0;
+      for (let k = 0; k < remaining; k++) {
+        const cand = list[cursor + k];
+        if (cand.priority === 'hero') break;
+        if (k > 0 && (cand.favourite || cand.priority === 'favourite')) break;
+        stdRun++;
       }
 
-      let batchCount = 2;
-      if (allowMulti) {
-        let safeCount = 2;
-        for (let k = 2; k < Math.min(remaining, desiredMulti); k++) {
-          const cand = list[cursor + k];
-          if (cand.favourite || cand.priority === 'hero') break;
-          safeCount = k + 1;
-        }
-        // Avoid leaving exactly 1 non-Fav/non-Hero photo stranded right after this batch
-        const afterBatch = remaining - safeCount;
-        if (afterBatch === 1 && safeCount < 5) {
-          const stray = list[cursor + safeCount];
-          if (stray && !stray.favourite && stray.priority !== 'hero') {
-            safeCount += 1;
+      let leftCount = 1;
+      let rightCount = 1;
+
+      if (perPageMax === 1 || stdRun <= 2 || currentFav || nextFav) {
+        // Keep Favourite on its own solo page; if followed by >= 3 standard photos and perPageMax >= 2, pack right page
+        if (current.favourite && !nextFav && perPageMax >= 2 && stdRun >= 3) {
+          leftCount = 1;
+          rightCount = Math.min(perPageMax, stdRun - 1);
+          if (stdRun - (leftCount + rightCount) === 1 && rightCount > 2) {
+            rightCount -= 1;
           }
+        } else {
+          leftCount = 1;
+          rightCount = 1;
         }
-        batchCount = safeCount;
+      } else {
+        // Multi-photo layout honoring perPageMax (up to 10 photos on a single page)
+        const targetHigh = Math.min(perPageMax, stdRun - 1);
+        const targetMid = Math.max(2, Math.ceil(perPageMax * 0.6));
+
+        if (stdRun === 3) {
+          if (localStep % 2 === 0) {
+            leftCount = 1;
+            rightCount = Math.min(perPageMax, 2);
+          } else {
+            leftCount = Math.min(perPageMax, 2);
+            rightCount = 1;
+          }
+        } else if (stdRun === 4) {
+          if (perPageMax >= 3 && localStep % 2 === 0) {
+            leftCount = 1;
+            rightCount = 3;
+          } else {
+            leftCount = 2;
+            rightCount = 2;
+          }
+        } else if (stdRun === 5) {
+          if (perPageMax >= 4 && localStep % 2 === 0) {
+            leftCount = 1;
+            rightCount = 4;
+          } else {
+            leftCount = Math.min(perPageMax, 2);
+            rightCount = Math.min(perPageMax, 3);
+          }
+        } else {
+          // 6+ consecutive standard photos: showcase up to perPageMax on one page cleanly
+          const highOnRight = localStep % 2 === 0;
+          const highSide = targetHigh;
+          const availForOther = stdRun - highSide;
+          let otherSide = Math.min(
+            perPageMax,
+            Math.max(1, availForOther <= perPageMax ? availForOther : targetMid)
+          );
+          // Avoid leaving a single non-fav photo stranded right after this spread
+          if (stdRun - (highSide + otherSide) === 1) {
+            if (otherSide + 1 <= perPageMax) otherSide += 1;
+            else if (otherSide > 2) otherSide -= 1;
+          }
+          leftCount = highOnRight ? otherSide : highSide;
+          rightCount = highOnRight ? highSide : otherSide;
+        }
       }
 
+      const batchCount = Math.min(remaining, leftCount + rightCount);
       const batch = list.slice(cursor, cursor + batchCount);
       cursor += batch.length;
 
@@ -797,34 +836,44 @@ export function generateChronologicalFolderBook(
               : 'Chronological facing diptych within folder.';
         }
       } else {
-        // Crisp tighter multi-photo spacing inside spreads
-        const boxes =
-          batch.length === 3
-            ? [
-                { x: 4, y: 8, w: 44.5, h: 84 },
-                { x: 51.5, y: 8, w: 44.5, h: 41 },
-                { x: 51.5, y: 51, w: 44.5, h: 41 },
-              ]
-            : batch.length === 4
-            ? [
-                { x: 4, y: 8, w: 21.5, h: 41 },
-                { x: 27, y: 8, w: 21.5, h: 41 },
-                { x: 4, y: 51, w: 44.5, h: 41 },
-                { x: 51.5, y: 8, w: 44.5, h: 84 },
-              ]
-            : [
-                { x: 4, y: 8, w: 21.5, h: 41 },
-                { x: 27, y: 8, w: 21.5, h: 41 },
-                { x: 4, y: 51, w: 44.5, h: 41 },
-                { x: 51.5, y: 8, w: 44.5, h: 41 },
-                { x: 51.5, y: 51, w: 44.5, h: 41 },
-              ];
-        batch.forEach((ph, idx) => {
-          const b = boxes[idx] || boxes[boxes.length - 1];
-          const r = fitRectInBox(ph, project, b.x, b.y, b.w, b.h, spreadWMm, heightMm, 'center');
-          items.push(makeItem(ph, project, r.x, r.y, r.w, r.h, false, idx + 1));
-        });
-        rationale = `Chronological ${batch.length}-photo sequence within ${group.folder}.`;
+        // Tight collage packing inside each multi-photo page with busyness-driven frame sizes
+        const actualLeft = Math.min(leftCount, batch.length - 1);
+        const leftPhotos = batch.slice(0, actualLeft);
+        const rightPhotos = batch.slice(actualLeft);
+        const collageGapMm = Math.max(1.0, Math.min(2.0, (project.globalDesign?.gapMm ?? 8) * 0.2));
+
+        const leftBounds =
+          leftPhotos.length === 1
+            ? { xPct: 4.5, yPct: 9, wPct: 41.5, hPct: 82 }
+            : { xPct: 3.4, yPct: 5.5, wPct: 44.8, hPct: 89 };
+        const rightBounds =
+          rightPhotos.length === 1
+            ? { xPct: 54, yPct: 9, wPct: 41.5, hPct: 82 }
+            : { xPct: 51.8, yPct: 5.5, wPct: 44.8, hPct: 89 };
+
+        items.push(
+          ...packCollagePhotosIntoBounds(
+            leftPhotos,
+            project,
+            leftBounds,
+            spreadWMm,
+            heightMm,
+            collageGapMm,
+            localStep,
+            0
+          ),
+          ...packCollagePhotosIntoBounds(
+            rightPhotos,
+            project,
+            rightBounds,
+            spreadWMm,
+            heightMm,
+            collageGapMm,
+            localStep + 1,
+            leftPhotos.length
+          )
+        );
+        rationale = `Chronological ${batch.length}-photo collage (${leftPhotos.length} left, ${rightPhotos.length} right) within ${group.folder} sized by visual busyness with tight ${collageGapMm.toFixed(1)}mm spacing.`;
       }
 
       spreads.push({
@@ -858,9 +907,15 @@ export function generateChronologicalFolderBook(
  */
 export function generateCuratedSuggestions(
   project: BookProject,
-  allInputPhotos: LibraryPhoto[]
+  allInputPhotos: LibraryPhoto[],
+  passedBgTextures: LibraryPhoto[] = []
 ): LayoutSuggestion[] {
-  if (allInputPhotos.length === 0) return [];
+  const regularPhotosInput = allInputPhotos.filter((p) => !p.isBackgroundTexture);
+  const bgTextures =
+    passedBgTextures.length > 0
+      ? passedBgTextures.filter((p) => p.status === 'online')
+      : allInputPhotos.filter((p) => Boolean(p.isBackgroundTexture) && p.status === 'online');
+  if (regularPhotosInput.length === 0) return [];
   const { widthMm, heightMm } = project.format;
   const spreadWMm = widthMm * 2;
   const candidates: LayoutSuggestion[] = [];
@@ -871,7 +926,7 @@ export function generateCuratedSuggestions(
   };
 
   // 0. Custom Spread Groups selected by the user in the Photos tab (never mixed with other photos)
-  const resolvedSpreadGroups = resolveValidSpreadGroups(project, allInputPhotos);
+  const resolvedSpreadGroups = resolveValidSpreadGroups(project, regularPhotosInput);
   const groupedPhotoIds = new Set<string>();
   for (const rg of resolvedSpreadGroups) {
     for (const ph of rg.photos) groupedPhotoIds.add(ph.id);
@@ -896,7 +951,7 @@ export function generateCuratedSuggestions(
   }
 
   // Keep grouped photos strictly isolated so automatic suggestions never mix them with other photos
-  const photos = allInputPhotos.filter((p) => !groupedPhotoIds.has(p.id));
+  const photos = regularPhotosInput.filter((p) => !groupedPhotoIds.has(p.id));
   const groups = groupByFolderChronological(photos);
 
   // 1a. Full-Bleed Double Pages (panoramic or Spreads-marked photos filling both pages edge-to-edge)
@@ -1192,33 +1247,43 @@ export function generateCuratedSuggestions(
       }
     }
 
-    // Collage with LOTS of small pictures (8–12 photos from same folder) — tight gallery spacing
-    if (list.length >= 8) {
+    // Tight-spaced Busyness-Weighted Collage Spread (5–12 photos from same folder)
+    if (list.length >= 5) {
       const batch = list.slice(0, Math.min(12, list.length));
-      const cols = 4;
-      const rows = Math.ceil(batch.length / cols);
-      const padX = 2.5;
-      const padY = 3.5;
-      const gapX = 0.7;
-      const gapY = 1.0;
-      const cellW = (100 - padX * 2 - gapX * (cols - 1)) / cols;
-      const cellH = (100 - padY * 2 - gapY * (rows - 1)) / rows;
+      const collageGapMm = 1.4;
+      const leftCount = Math.ceil(batch.length / 2);
+      const leftPhotos = batch.slice(0, leftCount);
+      const rightPhotos = batch.slice(leftCount);
 
-      const items: SpreadPhotoItem[] = batch.map((ph, idx) => {
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        const bx = padX + col * (cellW + gapX);
-        const by = padY + row * (cellH + gapY);
-        const r = fitRectInBox(ph, project, bx, by, cellW, cellH, spreadWMm, heightMm, 'center');
-        return makeItem(ph, project, r.x, r.y, r.w, r.h, false, idx + 1);
-      });
+      const items: SpreadPhotoItem[] = [
+        ...packCollagePhotosIntoBounds(
+          leftPhotos,
+          project,
+          { xPct: 3.2, yPct: 5, wPct: 45.2, hPct: 90 },
+          spreadWMm,
+          heightMm,
+          collageGapMm,
+          0,
+          0
+        ),
+        ...packCollagePhotosIntoBounds(
+          rightPhotos,
+          project,
+          { xPct: 51.6, yPct: 5, wPct: 45.2, hPct: 90 },
+          spreadWMm,
+          heightMm,
+          collageGapMm,
+          1,
+          leftPhotos.length
+        ),
+      ];
 
-      const score = Math.min(96, 76 + batch.length);
+      const score = Math.min(96, 80 + batch.length);
       addCandidate({
         id: `sug_${crypto.randomUUID().slice(0, 8)}`,
         category: 'collage',
-        title: `${group.folder} · ${batch.length}-Photo Mosaic Spread`,
-        reason: `${batch.length} chronological moments from "${group.folder}" arranged cleanly as a small-picture grid.`,
+        title: `${group.folder} · ${batch.length}-Photo Collage Spread`,
+        reason: `${batch.length} moments from "${group.folder}" packed tightly (${collageGapMm}mm gap) with larger frames for visually busy scenes and smaller frames for calmer shots.`,
         score,
         anchorFolder: group.folder,
         anchorTimestamp: batch[0].sortTimestamp,
@@ -1226,9 +1291,9 @@ export function generateCuratedSuggestions(
           id: `sp_${crypto.randomUUID().slice(0, 8)}`,
           index: 0,
           kind: 'spread',
-          title: `${group.folder} · Mosaic (${batch.length})`,
+          title: `${group.folder} · Collage (${batch.length})`,
           chapter: group.folder,
-          editorialRationale: `Collage spread showcasing ${batch.length} small photographs together.`,
+          editorialRationale: `Tight-spaced ${batch.length}-photo collage weighted by visual busyness.`,
           items,
         },
       });
@@ -1247,6 +1312,73 @@ export function generateCuratedSuggestions(
         experimentalList.push({ ph: trio, mode: 'overlap-trio', score: Math.min(92, Math.round(70 + lSpread * 0.45)) });
       }
     }
+  }
+
+  // Contrast-driven Collage Spread mixing busiest & calmest photographs across the book
+  const collageCountSoFar = candidates.filter((c) => c.category === 'collage').length;
+  if (photos.length >= 6 && collageCountSoFar < 2) {
+    const byBusy = [...photos].sort((a, b) => getPhotoBusyness(b) - getPhotoBusyness(a));
+    const targetCount = Math.min(10, byBusy.length);
+    const chosen: LibraryPhoto[] = [];
+    let lo = 0;
+    let hi = byBusy.length - 1;
+    while (chosen.length < targetCount && lo <= hi) {
+      chosen.push(byBusy[lo++]);
+      if (chosen.length < targetCount && lo <= hi) {
+        chosen.push(byBusy[hi--]);
+      }
+    }
+    const leftPhotos: LibraryPhoto[] = [];
+    const rightPhotos: LibraryPhoto[] = [];
+    for (let k = 0; k < chosen.length; k += 2) {
+      const pair = chosen.slice(k, k + 2);
+      if ((k / 2) % 2 === 0) {
+        leftPhotos.push(...pair);
+      } else {
+        rightPhotos.push(...pair);
+      }
+    }
+    const collageGapMm = 1.4;
+    const items: SpreadPhotoItem[] = [
+      ...packCollagePhotosIntoBounds(
+        leftPhotos,
+        project,
+        { xPct: 3.2, yPct: 5, wPct: 45.2, hPct: 90 },
+        spreadWMm,
+        heightMm,
+        collageGapMm,
+        2,
+        0
+      ),
+      ...packCollagePhotosIntoBounds(
+        rightPhotos,
+        project,
+        { xPct: 51.6, yPct: 5, wPct: 45.2, hPct: 90 },
+        spreadWMm,
+        heightMm,
+        collageGapMm,
+        3,
+        leftPhotos.length
+      ),
+    ];
+    addCandidate({
+      id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+      category: 'collage',
+      title: `Visual Rhythm Collage · ${chosen.length} Photos`,
+      reason: `Tight-spaced (${collageGapMm}mm gap) collage contrasting high-detail busy scenes in large frames with calmer minimalist shots in smaller companion frames.`,
+      score: 91,
+      anchorFolder: chosen[0]?.folderPath || 'Library Root',
+      anchorTimestamp: chosen[0]?.sortTimestamp,
+      spread: {
+        id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+        index: 0,
+        kind: 'spread',
+        title: `Visual Rhythm Collage (${chosen.length})`,
+        chapter: chosen[0]?.folderPath || undefined,
+        editorialRationale: `Busyness-weighted collage with tight ${collageGapMm}mm spacing.`,
+        items,
+      },
+    });
   }
 
   // Pick top 2 non-overlapping Color Relationships
@@ -1597,15 +1729,13 @@ export function generateCuratedSuggestions(
         items: [
           makeItem(pairA, project, r1.x, r1.y, r1.w, r1.h, false, 1, undefined, undefined, undefined, {
             enabled: true,
-            widthPx: 10,
+            widthPx: 4,
             color: borderA,
-            radiusPx: 0,
           }),
           makeItem(pairB, project, r2.x, r2.y, r2.w, r2.h, false, 2, undefined, undefined, undefined, {
             enabled: true,
-            widthPx: 10,
+            widthPx: 4,
             color: borderB,
-            radiusPx: 0,
           }),
         ],
       },
@@ -1634,9 +1764,8 @@ export function generateCuratedSuggestions(
         items: [
           makeItem(soloPick.ph, project, rSolo.x, rSolo.y, rSolo.w, rSolo.h, false, 1, undefined, undefined, undefined, {
             enabled: true,
-            widthPx: 12,
+            widthPx: 4,
             color: borderCol,
-            radiusPx: 0,
           }),
         ],
       },
@@ -1681,9 +1810,8 @@ export function generateCuratedSuggestions(
             undefined,
             {
               enabled: true,
-              widthPx: 8,
+              widthPx: 4,
               color: colors[idx],
-              radiusPx: 0,
             }
           )
         ),
@@ -1777,6 +1905,168 @@ export function generateCuratedSuggestions(
     });
   }
 
+  // 1g. BG Texture Backgrounds (Similar Colors & Contrasting Colors from BG folder)
+  if (bgTextures.length > 0 && photos.length > 0) {
+    interface TextureMatchCandidate {
+      photo: LibraryPhoto;
+      tex: LibraryPhoto;
+      harmony: 'similar' | 'contrasting';
+      score: number;
+      hueDiff: number;
+      lumDiff: number;
+      photoHex: string;
+      texHex: string;
+    }
+
+    const similarMatches: TextureMatchCandidate[] = [];
+    const contrastMatches: TextureMatchCandidate[] = [];
+
+    for (const photo of photos) {
+      const photoHex = pickChromaticColor(photo.dominantColors);
+      const [hP, sP] = hexToHsl(photoHex);
+      for (const tex of bgTextures) {
+        const texHex = pickChromaticColor(tex.dominantColors);
+        const [hT, sT] = hexToHsl(texHex);
+        const dist = colorDistance(photo, tex);
+        const hueDiff = hueDistanceDeg(hP, hT);
+        const lumDiff = Math.abs(photo.avgLuminance - tex.avgLuminance);
+        const tempMatch = photo.colorTemperature === tex.colorTemperature;
+        const tempClash =
+          (photo.colorTemperature === 'warm' && tex.colorTemperature === 'cool') ||
+          (photo.colorTemperature === 'cool' && tex.colorTemperature === 'warm');
+        const favBonus = photo.priority === 'hero' ? 6 : photo.favourite ? 4 : 0;
+
+        // Similar color harmony: close chromatic distance or close hue + compatible tone
+        const bothNeutral = sP < 18 && sT < 18 && lumDiff <= 32;
+        if (hueDiff <= 62 || dist <= 85 || bothNeutral) {
+          const similarScore = Math.round(
+            Math.max(
+              55,
+              Math.min(
+                99,
+                97 - dist * 0.28 - hueDiff * 0.22 + (tempMatch ? 7 : 0) + favBonus
+              )
+            )
+          );
+          similarMatches.push({
+            photo,
+            tex,
+            harmony: 'similar',
+            score: similarScore,
+            hueDiff,
+            lumDiff,
+            photoHex,
+            texHex,
+          });
+        }
+
+        // Contrasting color harmony: opposing hues, warm/cool tension, or dark/light separation
+        if (hueDiff >= 70 || lumDiff >= 26 || tempClash) {
+          const contrastScore = Math.round(
+            Math.max(
+              55,
+              Math.min(
+                99,
+                56 +
+                  Math.min(32, hueDiff * 0.21) +
+                  Math.min(24, lumDiff * 0.45) +
+                  (tempClash ? 12 : 0) +
+                  favBonus
+              )
+            )
+          );
+          contrastMatches.push({
+            photo,
+            tex,
+            harmony: 'contrasting',
+            score: contrastScore,
+            hueDiff,
+            lumDiff,
+            photoHex,
+            texHex,
+          });
+        }
+      }
+    }
+
+    const emitTextureCandidates = (
+      pool: TextureMatchCandidate[],
+      harmony: 'similar' | 'contrasting',
+      maxCount: number
+    ) => {
+      const usedPhotoIds = new Set<string>();
+      let emitted = 0;
+      for (const m of pool.sort((a, b) => b.score - a.score)) {
+        if (usedPhotoIds.has(m.photo.id)) continue;
+        usedPhotoIds.add(m.photo.id);
+
+        const makeSpread = emitted % 2 === 1 && photos.length >= 2;
+        const partner = makeSpread
+          ? photos.find(
+              (q) =>
+                q.id !== m.photo.id &&
+                !usedPhotoIds.has(q.id) &&
+                (q.folderPath === m.photo.folderPath || colorDistance(q, m.photo) < 95)
+            ) || photos.find((q) => q.id !== m.photo.id)
+          : undefined;
+
+        const items = partner
+          ? (() => {
+              const r1 = fitRectInBox(m.photo, project, 6, 12, 38, 76, spreadWMm, heightMm, 'center');
+              const r2 = fitRectInBox(partner, project, 56, 12, 38, 76, spreadWMm, heightMm, 'center');
+              return [
+                makeItem(m.photo, project, r1.x, r1.y, r1.w, r1.h, false, 2),
+                makeItem(partner, project, r2.x, r2.y, r2.w, r2.h, false, 3),
+              ];
+            })()
+          : (() => {
+              const rSolo = fitRectInBox(m.photo, project, 12, 12, 76, 76, widthMm, heightMm, 'center');
+              return [makeItem(m.photo, project, rSolo.x, rSolo.y, rSolo.w, rSolo.h, false, 2)];
+            })();
+
+        const harmonyLabel = harmony === 'similar' ? 'Similar Colors' : 'Contrasting Colors';
+        const reason =
+          harmony === 'similar'
+            ? `Similar colors: ${m.tex.filename} (${m.texHex}) harmonizes with ${m.photo.filename} (${m.photoHex}) as an unblurred background texture (blur unchecked by default).`
+            : `Contrasting colors: ${m.tex.filename} (${m.texHex}) gives ${Math.round(m.hueDiff)}° hue / ${m.lumDiff}% light contrast behind ${m.photo.filename} (${m.photoHex}) as an unblurred background texture.`;
+
+        addCandidate({
+          id: `sug_${crypto.randomUUID().slice(0, 8)}`,
+          category: 'texture-background',
+          textureHarmony: harmony,
+          title: `${harmonyLabel} · ${m.photo.filename}${partner ? ` + ${partner.filename}` : ''} on ${m.tex.filename}`,
+          reason,
+          score: m.score,
+          anchorFolder: m.photo.folderPath || 'Library Root',
+          anchorTimestamp: m.photo.sortTimestamp,
+          spread: {
+            id: `sp_${crypto.randomUUID().slice(0, 8)}`,
+            index: 0,
+            kind: partner ? 'spread' : 'single-right',
+            title: `${harmonyLabel} · ${m.tex.filename}`,
+            chapter: m.photo.folderPath || undefined,
+            editorialRationale: `${harmonyLabel} BG texture paired non-blurred behind framed photograph(s).`,
+            blurredBackground: {
+              enabled: true,
+              photoId: m.tex.id,
+              blurEnabled: false,
+              blurAmount: 70,
+              noiseAmount: 0,
+              noiseScale: 1.4,
+              saturation: 100,
+            },
+            items,
+          },
+        });
+        emitted++;
+        if (emitted >= maxCount) break;
+      }
+    };
+
+    emitTextureCandidates(similarMatches, 'similar', 5);
+    emitTextureCandidates(contrastMatches, 'contrasting', 5);
+  }
+
   return candidates.sort((a, b) => b.score - a.score);
 }
 
@@ -1787,13 +2077,29 @@ export function generateCuratedSuggestions(
 export function generateBookLayoutProposal(params: {
   project: BookProject;
   photos: LibraryPhoto[];
+  bgTextures?: LibraryPhoto[];
   editorialStyle?: EditorialStyle;
   customDirectionNote?: string;
   targetSpreadIndices?: number[];
+  excludePhotoIds?: string[];
 }): { proposal: LayoutProposal; suggestions: LayoutSuggestion[] } {
-  const { project, photos, customDirectionNote, targetSpreadIndices } = params;
-  const spreads = generateChronologicalFolderBook(project, photos, customDirectionNote);
-  const suggestions = generateCuratedSuggestions(project, photos);
+  const {
+    project,
+    photos,
+    bgTextures = [],
+    customDirectionNote,
+    targetSpreadIndices,
+    excludePhotoIds,
+  } = params;
+  const bookPhotos = photos.filter((p) => !p.isBackgroundTexture);
+  const excludedSet = new Set(excludePhotoIds || []);
+  const remainingPhotos =
+    excludedSet.size > 0 ? bookPhotos.filter((p) => !excludedSet.has(p.id)) : bookPhotos;
+  const spreads =
+    remainingPhotos.length > 0
+      ? generateChronologicalFolderBook(project, remainingPhotos, customDirectionNote)
+      : [];
+  const suggestions = generateCuratedSuggestions(project, bookPhotos, bgTextures);
 
   const finalSpreads =
     Array.isArray(targetSpreadIndices) && targetSpreadIndices.length > 0

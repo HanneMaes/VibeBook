@@ -8,6 +8,14 @@ export const DEFAULT_BLUR_SETTINGS = {
   saturation: 110,
 };
 
+export const DEFAULT_TEXTURE_BG_SETTINGS = {
+  blurEnabled: false,
+  blurAmount: 70,
+  noiseAmount: 0,
+  noiseScale: 1.4,
+  saturation: 100,
+};
+
 const SVG_GRAIN_TILE =
   `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">` +
   `<filter id="g"><feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="2" stitchTiles="stitch"/>` +
@@ -20,8 +28,21 @@ export function getBlurredBgImgStyle(
   bg: BlurredBackgroundEffect,
   previewScale = 1
 ): React.CSSProperties {
-  const blurPx = Math.max(0, bg.blurAmount * previewScale);
+  const blurOn = bg.blurEnabled !== false && bg.blurAmount > 0;
   const satPct = Math.max(0, Math.min(250, bg.saturation));
+  if (!blurOn) {
+    return {
+      position: 'absolute',
+      left: '0%',
+      top: '0%',
+      width: '100%',
+      height: '100%',
+      objectFit: 'cover',
+      filter: satPct !== 100 ? `saturate(${satPct}%)` : undefined,
+      transform: 'translateZ(0)',
+    };
+  }
+  const blurPx = Math.max(0, bg.blurAmount * previewScale);
   return {
     position: 'absolute',
     left: '-22%',

@@ -31,21 +31,28 @@ import type {
   LibraryPhoto,
   PhotoPriority,
   SpreadPhotoItem,
-  VisualStylePreset,
 } from '../types/studio';
 import { scopeBookCss } from '../lib/cssScoper';
 import { getOriginalUrl, getThumbUrl } from '../lib/mediaUrl';
 import {
   DEFAULT_BLUR_SETTINGS,
+  DEFAULT_TEXTURE_BG_SETTINGS,
   getBlurredBgImgStyle,
   getNoiseOverlayStyle,
 } from '../lib/blurBackground';
+import { packBusynessCollage } from '../lib/collagePacker';
+import {
+  resolvePageDateRenderSpec,
+  resolvePageDateSettings,
+} from '../lib/pageDates';
+import { PageCornerDateOverlay } from './PageCornerDateOverlay';
 
 interface BookStudioViewProps {
   project: BookProject;
   defaultCss: string;
   photosMap: Record<string, LibraryPhoto>;
   activeSpreadIndex: number;
+  jumpRequest?: { spreadIndex: number; itemId?: string; nonce: number } | null;
   onChangeSpreadIndex: (index: number) => void;
   onUpdateProject: (updated: BookProject) => void;
   onUpdatePhotoMeta?: (
@@ -54,6 +61,7 @@ interface BookStudioViewProps {
   ) => Promise<void>;
   onOpenCropForItem: (spreadId: string, item: SpreadPhotoItem) => void;
   onRegenerateSpread: (spreadIndex: number) => Promise<void>;
+  onGoToGlobalSettings?: () => void;
   onGoToPrint?: () => void;
 }
 
@@ -69,73 +77,24 @@ const DEFAULT_ITEM_CROP: CropState = {
   offsetY: 0,
 };
 
-const VISUAL_PRESETS: Array<{
-  id: VisualStylePreset;
-  label: string;
-  bg: string;
-  text: string;
-  frameEnabled: boolean;
-  frameWidthPx: number;
-  frameColor: string;
-  marginMm: number;
-  gapMm: number;
-}> = [
-  {
-    id: 'archival-white',
-    label: 'Archival White',
-    bg: '#FFFFFF',
-    text: '#111113',
-    frameEnabled: false,
-    frameWidthPx: 0,
-    frameColor: '#FFFFFF',
-    marginMm: 18,
-    gapMm: 8,
-  },
-  {
-    id: 'warm-linen',
-    label: 'Warm Linen',
-    bg: '#F4F1EA',
-    text: '#1C1B18',
-    frameEnabled: true,
-    frameWidthPx: 6,
-    frameColor: '#FFFFFF',
-    marginMm: 20,
-    gapMm: 10,
-  },
-  {
-    id: 'dark-gallery',
-    label: 'Dark Gallery',
-    bg: '#121214',
-    text: '#F4F4F2',
-    frameEnabled: true,
-    frameWidthPx: 1,
-    frameColor: '#3F3F46',
-    marginMm: 18,
-    gapMm: 8,
-  },
-  {
-    id: 'swiss-grid',
-    label: 'Swiss Grid',
-    bg: '#FAFAFA',
-    text: '#111113',
-    frameEnabled: true,
-    frameWidthPx: 1,
-    frameColor: '#111113',
-    marginMm: 14,
-    gapMm: 6,
-  },
-  {
-    id: 'raw-bleed',
-    label: 'Raw Bleed',
-    bg: '#FFFFFF',
-    text: '#111113',
-    frameEnabled: false,
-    frameWidthPx: 0,
-    frameColor: '#FFFFFF',
-    marginMm: 0,
-    gapMm: 0,
-  },
-];
+function resolveContrastFrameColor(bgHex: string | undefined, preferred: string): string {
+  const bg = (bgHex || '#FFFFFF').toUpperCase();
+  if (preferred.toUpperCase() !== bg) return preferred;
+  const clean = bg.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16) || 255;
+  const g = parseInt(clean.slice(2, 4), 16) || 255;
+  const b = parseInt(clean.slice(4, 6), 16) || 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 140 ? '#18181B' : '#F4F4F5';
+}
+
+function getItemPageOverride(sp: BookSpread, item: SpreadPhotoItem) {
+  if (sp.kind !== 'spread') {
+    return sp.rightPageOverrides || sp.leftPageOverrides || sp.spreadOverrides;
+  }
+  const centerX = item.xPct + item.wPct / 2;
+  return (centerX < 50 ? sp.leftPageOverrides : sp.rightPageOverrides) || sp.spreadOverrides;
+}
 
 function getCroppedPhotoRatio(
   photo: LibraryPhoto | undefined,
@@ -263,23 +222,28 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
   defaultCss,
   photosMap,
   activeSpreadIndex,
+  jumpRequest,
   onChangeSpreadIndex,
   onUpdateProject,
   onUpdatePhotoMeta,
   onOpenCropForItem,
   onRegenerateSpread,
+  onGoToGlobalSettings,
   onGoToPrint,
 }) => {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [showAdvancedItem, setShowAdvancedItem] = useState(false);
   const [showCustomCss, setShowCustomCss] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
+  const [pageBorderScope, setPageBorderScope] = useState<'both' | 'left' | 'right'>('both');
   const [regenerating, setRegenerating] = useState(false);
   const [confirmRegenManual, setConfirmRegenManual] = useState(false);
   const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
   const [isMovingPlacedItem, setIsMovingPlacedItem] = useState(false);
-  const [dropInsertIdx, setDropInsertIdx] = useState<number | null>(null);
-  const [dropEndKind, setDropEndKind] = useState<'single-right' | 'spread' | null>(null);
+  const [dropInsertTarget, setDropInsertTarget] = useState<{
+    idx: number;
+    kind: 'single-right' | 'spread';
+  } | null>(null);
   const [dropSpreadIdx, setDropSpreadIdx] = useState<number | null>(null);
   const [crossMoveTarget, setCrossMoveTarget] = useState<CrossMoveTarget | null>(null);
   const [visibleSpreadIds, setVisibleSpreadIds] = useState<Record<string, boolean>>({});
@@ -287,11 +251,12 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
   const stageScrollRef = useRef<HTMLDivElement>(null);
   const spreadCanvasRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const spreadBlockRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const betweenSlotRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const endSlotRefs = useRef<{ page: HTMLDivElement | null; spread: HTMLDivElement | null }>({
-    page: null,
-    spread: null,
-  });
+  const sidebarSpreadRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const hasDoneInitialScrollRef = useRef(false);
+  const lastHandledJumpNonceRef = useRef<number | null>(null);
+  const betweenSlotRefs = useRef<
+    Record<number, { page: HTMLDivElement | null; spread: HTMLDivElement | null }>
+  >({});
 
   const dragItemRef = useRef<{
     mode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'e' | 'w' | 'n' | 's';
@@ -324,8 +289,19 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         : Object.keys(photosMap);
     return ids
       .map((id) => photosMap[id])
-      .filter((p): p is LibraryPhoto => Boolean(p) && p.status === 'online');
+      .filter(
+        (p): p is LibraryPhoto =>
+          Boolean(p) && p.status === 'online' && !p.isBackgroundTexture
+      );
   }, [project.selectedPhotoIds, photosMap]);
+
+  const bgTexturePhotos = useMemo(
+    () =>
+      Object.values(photosMap)
+        .filter((p) => p.status === 'online' && Boolean(p.isBackgroundTexture))
+        .sort((a, b) => a.filename.localeCompare(b.filename)),
+    [photosMap]
+  );
 
   const photoOccurrences = useMemo(() => {
     const map: Record<string, Array<{ spreadId: string; spreadIdx: number; spreadTitle: string }>> = {};
@@ -411,11 +387,53 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
     }
   }, [onChangeSpreadIndex]);
 
+  const scrollStageToIndex = useCallback(
+    (targetIndex: number, targetItemId?: string | null) => {
+      const targetSpread = spreads[targetIndex];
+      if (!targetSpread) return;
+      const doScroll = () => {
+        const blockEl = spreadBlockRefs.current[targetSpread.id];
+        if (blockEl) {
+          blockEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+        }
+        const sideEl = sidebarSpreadRefs.current[targetSpread.id];
+        if (sideEl) {
+          sideEl.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+        }
+      };
+      requestAnimationFrame(() => {
+        doScroll();
+        window.setTimeout(doScroll, 60);
+      });
+      if (targetItemId) {
+        const existsOnSpread = targetSpread.items.some((it) => it.id === targetItemId);
+        if (existsOnSpread) {
+          setSelectedItemId(targetItemId);
+        }
+      }
+    },
+    [spreads]
+  );
+
+  useEffect(() => {
+    if (jumpRequest && lastHandledJumpNonceRef.current !== jumpRequest.nonce) {
+      lastHandledJumpNonceRef.current = jumpRequest.nonce;
+      hasDoneInitialScrollRef.current = true;
+      scrollStageToIndex(jumpRequest.spreadIndex, jumpRequest.itemId || null);
+      return;
+    }
+    if (!hasDoneInitialScrollRef.current) {
+      hasDoneInitialScrollRef.current = true;
+      if (activeSpreadIndex > 0) {
+        scrollStageToIndex(activeSpreadIndex);
+      }
+    }
+  }, [jumpRequest, activeSpreadIndex, scrollStageToIndex]);
+
   useEffect(() => {
     const onGlobalDragEnd = () => {
       setIsDraggingPhoto(false);
-      setDropInsertIdx(null);
-      setDropEndKind(null);
+      setDropInsertTarget(null);
       setDropSpreadIdx(null);
     };
     window.addEventListener('dragend', onGlobalDragEnd);
@@ -593,40 +611,33 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         // Check if pointer left the source spread vertically/horizontally to hover another spread or insert slot
         let foundTarget: CrossMoveTarget | null = null;
 
-        // 1. Check in-between page insertion slots on canvas
-        for (const [idxStr, slotEl] of Object.entries(betweenSlotRefs.current)) {
-          if (!slotEl) continue;
-          const r = slotEl.getBoundingClientRect();
-          if (
-            e.clientX >= r.left &&
-            e.clientX <= r.right &&
-            e.clientY >= r.top - 8 &&
-            e.clientY <= r.bottom + 8
-          ) {
-            foundTarget = { type: 'insert', insertIdx: Number(idxStr), kind: 'spread' };
-            break;
+        // 1. Check all Single Page & 2-Page Spread insertion slots (between all spreads and at bottom)
+        for (const [idxStr, slotPair] of Object.entries(betweenSlotRefs.current)) {
+          if (!slotPair) continue;
+          const insertIdx = Number(idxStr);
+          if (slotPair.page) {
+            const r = slotPair.page.getBoundingClientRect();
+            if (
+              e.clientX >= r.left &&
+              e.clientX <= r.right &&
+              e.clientY >= r.top - 4 &&
+              e.clientY <= r.bottom + 4
+            ) {
+              foundTarget = { type: 'insert', insertIdx, kind: 'single-right' };
+              break;
+            }
           }
-        }
-
-        // 2. Check bottom New Page / New Spread drop zones
-        if (!foundTarget && endSlotRefs.current.page) {
-          const r = endSlotRefs.current.page.getBoundingClientRect();
-          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-            foundTarget = {
-              type: 'insert',
-              insertIdx: projectRef.current.spreads.length,
-              kind: 'single-right',
-            };
-          }
-        }
-        if (!foundTarget && endSlotRefs.current.spread) {
-          const r = endSlotRefs.current.spread.getBoundingClientRect();
-          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-            foundTarget = {
-              type: 'insert',
-              insertIdx: projectRef.current.spreads.length,
-              kind: 'spread',
-            };
+          if (slotPair.spread) {
+            const r = slotPair.spread.getBoundingClientRect();
+            if (
+              e.clientX >= r.left &&
+              e.clientX <= r.right &&
+              e.clientY >= r.top - 4 &&
+              e.clientY <= r.bottom + 4
+            ) {
+              foundTarget = { type: 'insert', insertIdx, kind: 'spread' };
+              break;
+            }
           }
         }
 
@@ -1054,7 +1065,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
   };
 
   const applyQuickSpreadLayout = (
-    preset: '1-center' | '1-asymmetric' | '2-dialogue' | 'full-spread' | 'cross-gutter'
+    preset: '1-center' | '1-asymmetric' | '2-dialogue' | 'full-spread' | 'cross-gutter' | 'collage'
   ) => {
     if (activeSpread.items.length === 0) return;
     const items = [...activeSpread.items];
@@ -1163,6 +1174,66 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         );
         return { ...it, ...r, fullBleed: false, fullBleedScope: undefined, prevRect: undefined };
       });
+    } else if (preset === 'collage') {
+      const collageGapMm = Math.max(1.0, Math.min(2.0, (project.globalDesign.gapMm ?? 8) * 0.2));
+      const packGroup = (
+        subItems: SpreadPhotoItem[],
+        bounds: { xPct: number; yPct: number; wPct: number; hPct: number },
+        seed: number
+      ): SpreadPhotoItem[] => {
+        if (subItems.length === 0) return [];
+        const byId = new Map(subItems.map((it) => [it.id, it]));
+        const placed = packBusynessCollage({
+          items: subItems.map((it) => {
+            const ph = photosMap[it.photoId];
+            const ratio = getCroppedPhotoRatio(ph, it.crop, it.rotationDeg);
+            const busy =
+              typeof ph?.visualBusyness === 'number'
+                ? ph.visualBusyness
+                : 40 + Math.min(20, (ph?.dominantColors?.length || 1) * 4);
+            return { id: it.id, aspectRatio: ratio, busyness: busy };
+          }),
+          bounds,
+          spreadWMm: spreadWidthMm,
+          spreadHMm: spreadHeightMm,
+          gapMm: collageGapMm,
+          variantSeed: seed,
+        });
+        const out: SpreadPhotoItem[] = [];
+        placed.forEach((box, idx) => {
+          const orig = byId.get(box.id);
+          if (!orig) return;
+          out.push({
+            ...orig,
+            xPct: box.xPct,
+            yPct: box.yPct,
+            wPct: box.wPct,
+            hPct: box.hPct,
+            zIndex: idx + 1,
+            fullBleed: false,
+            fullBleedScope: undefined,
+            prevRect: undefined,
+          });
+        });
+        return out;
+      };
+
+      if (isSpread && items.length >= 2) {
+        const leftCount = Math.ceil(items.length / 2);
+        const leftPlaced = packGroup(
+          items.slice(0, leftCount),
+          { xPct: 3.4, yPct: 5.5, wPct: 44.8, hPct: 89 },
+          activeSpreadIndex
+        );
+        const rightPlaced = packGroup(
+          items.slice(leftCount),
+          { xPct: 51.8, yPct: 5.5, wPct: 44.8, hPct: 89 },
+          activeSpreadIndex + 1
+        ).map((it, idx) => ({ ...it, zIndex: leftPlaced.length + idx + 1 }));
+        nextItems = [...leftPlaced, ...rightPlaced];
+      } else {
+        nextItems = packGroup(items, { xPct: 5.5, yPct: 5.5, wPct: 89, hPct: 89 }, activeSpreadIndex);
+      }
     }
 
     updateSpread(activeSpread.id, (sp) => ({
@@ -1186,20 +1257,20 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
       wPct = nextWPct ?? wPct;
       hPct = nextHPct ?? hPct;
     } else if (nextWPct !== null) {
-      wPct = Math.max(5, Math.min(98, nextWPct));
+      wPct = Math.max(5, Math.min(100, nextWPct));
       const physW = (wPct / 100) * spreadWidthMm;
       hPct = ((physW / Math.max(0.05, ratio)) / spreadHeightMm) * 100;
-      if (hPct > 98) {
-        hPct = 98;
+      if (hPct > 100) {
+        hPct = 100;
         const physH = (hPct / 100) * spreadHeightMm;
         wPct = ((physH * ratio) / spreadWidthMm) * 100;
       }
     } else if (nextHPct !== null) {
-      hPct = Math.max(5, Math.min(98, nextHPct));
+      hPct = Math.max(5, Math.min(100, nextHPct));
       const physH = (hPct / 100) * spreadHeightMm;
       wPct = ((physH * ratio) / spreadWidthMm) * 100;
-      if (wPct > 98) {
-        wPct = 98;
+      if (wPct > 100) {
+        wPct = 100;
         const physW = (wPct / 100) * spreadWidthMm;
         hPct = ((physW / Math.max(0.05, ratio)) / spreadHeightMm) * 100;
       }
@@ -1221,6 +1292,79 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               yPct: Number(yPct.toFixed(2)),
               wPct: Number(wPct.toFixed(2)),
               hPct: Number(hPct.toFixed(2)),
+            }
+          : it
+      ),
+    }));
+  };
+
+  const fitSelectedItemMaxNoBleed = (
+    item: SpreadPhotoItem,
+    scope: 'page-margin' | 'page-trim' | 'spread-trim'
+  ) => {
+    const photo = photosMap[item.photoId];
+    const isSpread = activeSpread.kind === 'spread';
+    const marginMm = Math.max(0, project.globalDesign.marginMm);
+    const mPctX = (marginMm / spreadWidthMm) * 100;
+    const mPctY = (marginMm / spreadHeightMm) * 100;
+    const isLeftSide = item.xPct + item.wPct / 2 < 50;
+
+    let boxX = 0;
+    let boxY = 0;
+    let boxW = 100;
+    let boxH = 100;
+
+    if (scope === 'page-margin') {
+      if (isSpread) {
+        boxX = isLeftSide ? mPctX : 50 + mPctX;
+        boxW = Math.max(10, 50 - 2 * mPctX);
+      } else {
+        boxX = mPctX;
+        boxW = Math.max(10, 100 - 2 * mPctX);
+      }
+      boxY = mPctY;
+      boxH = Math.max(10, 100 - 2 * mPctY);
+    } else if (scope === 'page-trim') {
+      if (isSpread) {
+        boxX = isLeftSide ? 0 : 50;
+        boxW = 50;
+      } else {
+        boxX = 0;
+        boxW = 100;
+      }
+      boxY = 0;
+      boxH = 100;
+    } else {
+      boxX = 0;
+      boxY = 0;
+      boxW = 100;
+      boxH = 100;
+    }
+
+    const rect = fitProportionalRect(
+      photo,
+      item.crop,
+      item.rotationDeg,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      spreadWidthMm,
+      spreadHeightMm,
+      'center'
+    );
+
+    updateSpread(activeSpread.id, (sp) => ({
+      ...sp,
+      manuallyEdited: true,
+      items: sp.items.map((it) =>
+        it.id === item.id
+          ? {
+              ...it,
+              ...rect,
+              fullBleed: false,
+              fullBleedScope: undefined,
+              prevRect: undefined,
             }
           : it
       ),
@@ -1286,16 +1430,18 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                 onDragOver={(e) => {
                   if (e.dataTransfer.types.includes('text/photo-id')) {
                     e.preventDefault();
-                    setDropInsertIdx(idx);
+                    setDropInsertTarget({ idx, kind: 'spread' });
                   }
                 }}
                 onDragLeave={() => {
-                  if (dropInsertIdx === idx) setDropInsertIdx(null);
+                  if (dropInsertTarget?.idx === idx && dropInsertTarget.kind === 'spread') {
+                    setDropInsertTarget(null);
+                  }
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
                   const photoId = e.dataTransfer.getData('text/photo-id');
-                  setDropInsertIdx(null);
+                  setDropInsertTarget(null);
                   setIsDraggingPhoto(false);
                   if (photoId) {
                     insertNewSpreadWithPhoto(photoId, idx, 'spread');
@@ -1303,16 +1449,21 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                 }}
                 className={`transition-all ${
                   isDraggingPhoto
-                    ? dropInsertIdx === idx
+                    ? dropInsertTarget?.idx === idx && dropInsertTarget.kind === 'spread'
                       ? 'my-1 flex h-7 items-center justify-center rounded border border-dashed border-[#2563EB] bg-[#2563EB]/10 text-[10px] font-medium text-[#2563EB]'
                       : 'my-0.5 flex h-3 items-center justify-center rounded border border-dashed border-[#D4D4D8] text-[9px] text-[#71717A]'
                     : 'h-1'
                 }`}
               >
-                {dropInsertIdx === idx ? '+ Insert new 2-page spread here' : null}
+                {dropInsertTarget?.idx === idx && dropInsertTarget.kind === 'spread'
+                  ? '+ Insert new 2-page spread here'
+                  : null}
               </div>
 
               <div
+                ref={(el) => {
+                  sidebarSpreadRefs.current[sp.id] = el;
+                }}
                 onClick={() => {
                   scrollToSpread(sp.id, idx);
                   setSelectedItemId(null);
@@ -1402,23 +1553,29 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               onDragOver={(e) => {
                 if (e.dataTransfer.types.includes('text/photo-id')) {
                   e.preventDefault();
-                  setDropEndKind('single-right');
+                  setDropInsertTarget({ idx: spreads.length, kind: 'single-right' });
                 }
               }}
               onDragLeave={() => {
-                if (dropEndKind === 'single-right') setDropEndKind(null);
+                if (
+                  dropInsertTarget?.idx === spreads.length &&
+                  dropInsertTarget.kind === 'single-right'
+                ) {
+                  setDropInsertTarget(null);
+                }
               }}
               onDrop={(e) => {
                 e.preventDefault();
                 const photoId = e.dataTransfer.getData('text/photo-id');
-                setDropEndKind(null);
+                setDropInsertTarget(null);
                 setIsDraggingPhoto(false);
                 if (photoId) {
                   insertNewSpreadWithPhoto(photoId, spreads.length, 'single-right');
                 }
               }}
               className={`rounded border border-dashed px-2 py-2.5 text-center text-[10px] transition-colors ${
-                dropEndKind === 'single-right'
+                dropInsertTarget?.idx === spreads.length &&
+                dropInsertTarget.kind === 'single-right'
                   ? 'border-[#2563EB] bg-[#2563EB]/10 font-medium text-[#2563EB]'
                   : isDraggingPhoto
                   ? 'border-[#2563EB]/50 bg-[#2563EB]/5 text-[#2563EB]'
@@ -1431,23 +1588,28 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               onDragOver={(e) => {
                 if (e.dataTransfer.types.includes('text/photo-id')) {
                   e.preventDefault();
-                  setDropEndKind('spread');
+                  setDropInsertTarget({ idx: spreads.length, kind: 'spread' });
                 }
               }}
               onDragLeave={() => {
-                if (dropEndKind === 'spread') setDropEndKind(null);
+                if (
+                  dropInsertTarget?.idx === spreads.length &&
+                  dropInsertTarget.kind === 'spread'
+                ) {
+                  setDropInsertTarget(null);
+                }
               }}
               onDrop={(e) => {
                 e.preventDefault();
                 const photoId = e.dataTransfer.getData('text/photo-id');
-                setDropEndKind(null);
+                setDropInsertTarget(null);
                 setIsDraggingPhoto(false);
                 if (photoId) {
                   insertNewSpreadWithPhoto(photoId, spreads.length, 'spread');
                 }
               }}
               className={`rounded border border-dashed px-2 py-2.5 text-center text-[10px] transition-colors ${
-                dropEndKind === 'spread'
+                dropInsertTarget?.idx === spreads.length && dropInsertTarget.kind === 'spread'
                   ? 'border-[#2563EB] bg-[#2563EB]/10 font-medium text-[#2563EB]'
                   : isDraggingPhoto
                   ? 'border-[#2563EB]/50 bg-[#2563EB]/5 text-[#2563EB]'
@@ -1516,6 +1678,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                   ['2-dialogue', '2-Up'],
                   ['cross-gutter', 'Bridge'],
                   ['full-spread', 'Bleed Spread'],
+                  ...(activeSpread.items.length >= 2 ? ([['collage', 'Collage']] as const) : []),
                 ] as const
               ).map(([preset, lbl]) => (
                 <button
@@ -1545,7 +1708,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                 onClick={onGoToPrint}
                 className="flex items-center gap-1 rounded bg-[#111113] px-3 py-1 text-xs font-medium text-white hover:bg-[#27272A] whitespace-nowrap"
               >
-                <span>Step 4: Print PDF</span>
+                <span>Step 5: Print PDF</span>
                 <ArrowRight className="h-3 w-3" />
               </button>
             )}
@@ -1585,7 +1748,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         )}
 
         {duplicatePhotosInBook.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-amber-300 bg-amber-50 px-5 py-2 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b-2 border-amber-500 bg-amber-50 px-5 py-2 text-xs text-amber-950">
             <span className="flex items-center gap-1.5 font-semibold text-amber-900 shrink-0">
               <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
               {duplicatePhotosInBook.length}{' '}
@@ -1596,7 +1759,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               {duplicatePhotosInBook.map((dup) => (
                 <span
                   key={dup.photoId}
-                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px]"
+                  className="inline-flex items-center gap-1 rounded border-2 border-amber-500 bg-white px-2 py-0.5 text-[11px]"
                 >
                   <span className="font-medium text-[#111113] max-w-[140px] truncate">
                     {dup.filename}
@@ -1644,9 +1807,20 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
 
               const isCrossHovered =
                 crossMoveTarget?.type === 'spread' && crossMoveTarget.spreadId === sp.id;
-              const isInsertHovered =
-                (isDraggingPhoto && dropInsertIdx === spIdx) ||
-                (crossMoveTarget?.type === 'insert' && crossMoveTarget.insertIdx === spIdx);
+              const isInsertPageHovered =
+                (isDraggingPhoto &&
+                  dropInsertTarget?.idx === spIdx &&
+                  dropInsertTarget.kind === 'single-right') ||
+                (crossMoveTarget?.type === 'insert' &&
+                  crossMoveTarget.insertIdx === spIdx &&
+                  crossMoveTarget.kind === 'single-right');
+              const isInsertSpreadHovered =
+                (isDraggingPhoto &&
+                  dropInsertTarget?.idx === spIdx &&
+                  dropInsertTarget.kind === 'spread') ||
+                (crossMoveTarget?.type === 'insert' &&
+                  crossMoveTarget.insertIdx === spIdx &&
+                  crossMoveTarget.kind === 'spread');
 
               // Render images cleanly if active, adjacent, or near viewport
               const shouldMountImages =
@@ -1656,42 +1830,84 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
 
               return (
                 <React.Fragment key={sp.id}>
-                  {/* Between-spread drop zone (works for both Filmstrip drag AND placed photo drag!) */}
-                  <div
-                    ref={(el) => {
-                      betweenSlotRefs.current[spIdx] = el;
-                    }}
-                    onDragOver={(e) => {
-                      if (e.dataTransfer.types.includes('text/photo-id')) {
+                  {/* Between-spread drop zones: New Single Page & New 2-Page Spread */}
+                  <div className="my-4 grid w-full grid-cols-2 gap-3">
+                    <div
+                      ref={(el) => {
+                        if (!betweenSlotRefs.current[spIdx]) {
+                          betweenSlotRefs.current[spIdx] = { page: null, spread: null };
+                        }
+                        betweenSlotRefs.current[spIdx].page = el;
+                      }}
+                      onDragOver={(e) => {
+                        if (e.dataTransfer.types.includes('text/photo-id')) {
+                          e.preventDefault();
+                          setDropInsertTarget({ idx: spIdx, kind: 'single-right' });
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (
+                          dropInsertTarget?.idx === spIdx &&
+                          dropInsertTarget.kind === 'single-right'
+                        ) {
+                          setDropInsertTarget(null);
+                        }
+                      }}
+                      onDrop={(e) => {
                         e.preventDefault();
-                        setDropInsertIdx(spIdx);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dropInsertIdx === spIdx) setDropInsertIdx(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const photoId = e.dataTransfer.getData('text/photo-id');
-                      setDropInsertIdx(null);
-                      setIsDraggingPhoto(false);
-                      if (photoId) {
-                        insertNewSpreadWithPhoto(photoId, spIdx, 'spread');
-                      }
-                    }}
-                    className={`w-full transition-all ${
-                      isInsertHovered
-                        ? 'my-3 flex h-12 items-center justify-center rounded-md border-2 border-dashed border-[#2563EB] bg-[#2563EB]/12 text-xs font-medium text-[#2563EB]'
-                        : isDraggingPhoto || isMovingPlacedItem
-                        ? 'my-2 flex h-7 items-center justify-center rounded border border-dashed border-[#D4D4D8] bg-white/60 text-[11px] text-[#71717A]'
-                        : 'h-4'
-                    }`}
-                  >
-                    {isInsertHovered
-                      ? '+ Release here to create a new 2-page spread'
-                      : isDraggingPhoto || isMovingPlacedItem
-                      ? '+ Drop between spreads for a new 2-page spread'
-                      : null}
+                        const photoId = e.dataTransfer.getData('text/photo-id');
+                        setDropInsertTarget(null);
+                        setIsDraggingPhoto(false);
+                        if (photoId) {
+                          insertNewSpreadWithPhoto(photoId, spIdx, 'single-right');
+                        }
+                      }}
+                      className={`rounded-md border-2 border-dashed py-3 text-center text-xs transition-colors ${
+                        isInsertPageHovered
+                          ? 'border-[#2563EB] bg-[#2563EB]/12 font-medium text-[#2563EB]'
+                          : 'border-[#D4D4D8] bg-white/70 text-[#52525B]'
+                      }`}
+                    >
+                      Drop photo here → New Single Page
+                    </div>
+                    <div
+                      ref={(el) => {
+                        if (!betweenSlotRefs.current[spIdx]) {
+                          betweenSlotRefs.current[spIdx] = { page: null, spread: null };
+                        }
+                        betweenSlotRefs.current[spIdx].spread = el;
+                      }}
+                      onDragOver={(e) => {
+                        if (e.dataTransfer.types.includes('text/photo-id')) {
+                          e.preventDefault();
+                          setDropInsertTarget({ idx: spIdx, kind: 'spread' });
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (
+                          dropInsertTarget?.idx === spIdx &&
+                          dropInsertTarget.kind === 'spread'
+                        ) {
+                          setDropInsertTarget(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const photoId = e.dataTransfer.getData('text/photo-id');
+                        setDropInsertTarget(null);
+                        setIsDraggingPhoto(false);
+                        if (photoId) {
+                          insertNewSpreadWithPhoto(photoId, spIdx, 'spread');
+                        }
+                      }}
+                      className={`rounded-md border-2 border-dashed py-3 text-center text-xs transition-colors ${
+                        isInsertSpreadHovered
+                          ? 'border-[#2563EB] bg-[#2563EB]/12 font-medium text-[#2563EB]'
+                          : 'border-[#D4D4D8] bg-white/70 text-[#52525B]'
+                      }`}
+                    >
+                      Drop photo here → New 2-Page Spread
+                    </div>
                   </div>
 
                   {/* Individual Spread Block */}
@@ -1724,7 +1940,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                         </span>
                         {sp.items.some((it) => (photoOccurrences[it.photoId]?.length || 0) > 1) && (
                           <span
-                            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900"
+                            className="inline-flex items-center gap-1 rounded border-2 border-amber-500 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900"
                             title="One or more photos on this spread also appear on another page"
                           >
                             <AlertTriangle className="h-3 w-3 text-amber-600" />
@@ -1881,19 +2097,38 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                             .map((item) => {
                               const photo = photosMap[item.photoId];
                               const isSel = isSpActive && selectedItemId === item.id;
+                              const pageOv = getItemPageOverride(sp, item);
                               const frameEnabled =
                                 !item.fullBleed &&
                                 (item.frameOverride?.enabled ??
+                                  pageOv?.frameEnabled ??
                                   project.globalDesign.frameEnabled);
                               const frameWidth =
                                 item.frameOverride?.widthPx ??
+                                pageOv?.frameWidthPx ??
                                 project.globalDesign.frameWidthPx;
+                              const canvasRefWidthPx = sp.kind === 'spread' ? 880 : 440;
+                              const borderPreviewScale = Math.min(
+                                1,
+                                canvasRefWidthPx / Math.max(1, spWMm * (96 / 25.4))
+                              );
+                              const renderedFrameWidth =
+                                frameEnabled && frameWidth > 0
+                                  ? Math.max(
+                                      1,
+                                      Number((frameWidth * borderPreviewScale).toFixed(2))
+                                    )
+                                  : 0;
                               const frameColor =
-                                item.frameOverride?.color ?? project.globalDesign.frameColor;
+                                item.frameOverride?.color ??
+                                pageOv?.frameColor ??
+                                project.globalDesign.frameColor;
                               const radius = item.fullBleed
                                 ? 0
                                 : item.frameOverride?.radiusPx ??
+                                  pageOv?.cornerRadiusPx ??
                                   project.globalDesign.cornerRadiusPx;
+                              const innerRadius = Math.max(0, radius - renderedFrameWidth);
                               const crop = item.crop || DEFAULT_ITEM_CROP;
                               const itemRatio = getCroppedPhotoRatio(
                                 photo,
@@ -1943,7 +2178,13 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                   }}
                                   className={`book-photo-frame group absolute cursor-move select-none ${
                                     item.cssClass || ''
-                                  } ${isSel ? 'ring-2 ring-[#2563EB]' : ''}`}
+                                  } ${
+                                    isSel
+                                      ? 'ring-2 ring-[#2563EB]'
+                                      : (photoOccurrences[item.photoId]?.length || 0) > 1
+                                      ? 'ring-2 ring-amber-500'
+                                      : ''
+                                  }`}
                                   style={{
                                     left: `${item.xPct}%`,
                                     top: `${item.yPct}%`,
@@ -1953,14 +2194,18 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                     transform: item.rotationDeg
                                       ? `rotate(${item.rotationDeg}deg)`
                                       : undefined,
-                                    borderStyle: frameEnabled ? 'solid' : 'none',
-                                    borderWidth: frameEnabled ? `${frameWidth}px` : 0,
+                                    borderStyle: renderedFrameWidth > 0 ? 'solid' : 'none',
+                                    borderWidth:
+                                      renderedFrameWidth > 0 ? `${renderedFrameWidth}px` : 0,
                                     borderColor: frameColor,
                                     borderRadius: `${radius}px`,
                                     boxSizing: 'border-box',
                                   }}
                                 >
-                                  <div className="relative h-full w-full overflow-hidden bg-[#E4E4E7]">
+                                  <div
+                                    className="relative h-full w-full overflow-hidden bg-[#E4E4E7]"
+                                    style={{ borderRadius: `${innerRadius}px` }}
+                                  >
                                     {photo ? (
                                       <img
                                         src={imgSrc}
@@ -1986,7 +2231,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                         title={`${photo?.filename || 'Photo'} is shown ${
                                           photoOccurrences[item.photoId].length
                                         } times in this book`}
-                                        className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded border border-amber-400 bg-amber-100/95 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950 shadow-xs"
+                                        className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded border-2 border-amber-500 bg-amber-100/95 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950 shadow-xs"
                                       >
                                         <AlertTriangle className="h-2.5 w-2.5 text-amber-700" />
                                         {photoOccurrences[item.photoId].length}×
@@ -2055,6 +2300,42 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                                 </div>
                               );
                             })}
+
+                        {(() => {
+                          const dateCfg = resolvePageDateSettings(project.globalDesign);
+                          if (!dateCfg.enabled) return null;
+                          const spreadCanvasRefWidthPx = sp.kind === 'spread' ? 880 : 440;
+                          const datePreviewScale = Math.min(
+                            1,
+                            spreadCanvasRefWidthPx / Math.max(1, spWMm * (96 / 25.4))
+                          );
+                          const sidesToShow: Array<'left' | 'right'> =
+                            sp.kind === 'spread'
+                              ? ['left', 'right']
+                              : sp.kind === 'single-left'
+                              ? ['left']
+                              : ['right'];
+                          return sidesToShow.map((side) => {
+                            const spec = resolvePageDateRenderSpec(
+                              sp,
+                              side,
+                              photosMap,
+                              dateCfg
+                            );
+                            if (!spec) return null;
+                            return (
+                              <PageCornerDateOverlay
+                                key={`corner-date-${sp.id}-${side}`}
+                                side={side}
+                                text={spec.text}
+                                styleConfig={spec.style}
+                                pageWidthMm={spWMm}
+                                pageHeightMm={spHMm}
+                                previewScale={datePreviewScale}
+                              />
+                            );
+                          });
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -2066,29 +2347,40 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
             <div className="mt-6 grid w-full grid-cols-2 gap-3 pb-14">
               <div
                 ref={(el) => {
-                  endSlotRefs.current.page = el;
+                  if (!betweenSlotRefs.current[spreads.length]) {
+                    betweenSlotRefs.current[spreads.length] = { page: null, spread: null };
+                  }
+                  betweenSlotRefs.current[spreads.length].page = el;
                 }}
                 onDragOver={(e) => {
                   if (e.dataTransfer.types.includes('text/photo-id')) {
                     e.preventDefault();
-                    setDropEndKind('single-right');
+                    setDropInsertTarget({ idx: spreads.length, kind: 'single-right' });
                   }
                 }}
                 onDragLeave={() => {
-                  if (dropEndKind === 'single-right') setDropEndKind(null);
+                  if (
+                    dropInsertTarget?.idx === spreads.length &&
+                    dropInsertTarget.kind === 'single-right'
+                  ) {
+                    setDropInsertTarget(null);
+                  }
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
                   const photoId = e.dataTransfer.getData('text/photo-id');
-                  setDropEndKind(null);
+                  setDropInsertTarget(null);
                   setIsDraggingPhoto(false);
                   if (photoId) {
                     insertNewSpreadWithPhoto(photoId, spreads.length, 'single-right');
                   }
                 }}
                 className={`rounded-md border-2 border-dashed py-5 text-center text-xs transition-colors ${
-                  dropEndKind === 'single-right' ||
-                  (crossMoveTarget?.type === 'insert' && crossMoveTarget.kind === 'single-right')
+                  (dropInsertTarget?.idx === spreads.length &&
+                    dropInsertTarget.kind === 'single-right') ||
+                  (crossMoveTarget?.type === 'insert' &&
+                    crossMoveTarget.insertIdx === spreads.length &&
+                    crossMoveTarget.kind === 'single-right')
                     ? 'border-[#2563EB] bg-[#2563EB]/12 font-medium text-[#2563EB]'
                     : 'border-[#D4D4D8] bg-white/70 text-[#52525B]'
                 }`}
@@ -2097,29 +2389,40 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               </div>
               <div
                 ref={(el) => {
-                  endSlotRefs.current.spread = el;
+                  if (!betweenSlotRefs.current[spreads.length]) {
+                    betweenSlotRefs.current[spreads.length] = { page: null, spread: null };
+                  }
+                  betweenSlotRefs.current[spreads.length].spread = el;
                 }}
                 onDragOver={(e) => {
                   if (e.dataTransfer.types.includes('text/photo-id')) {
                     e.preventDefault();
-                    setDropEndKind('spread');
+                    setDropInsertTarget({ idx: spreads.length, kind: 'spread' });
                   }
                 }}
                 onDragLeave={() => {
-                  if (dropEndKind === 'spread') setDropEndKind(null);
+                  if (
+                    dropInsertTarget?.idx === spreads.length &&
+                    dropInsertTarget.kind === 'spread'
+                  ) {
+                    setDropInsertTarget(null);
+                  }
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
                   const photoId = e.dataTransfer.getData('text/photo-id');
-                  setDropEndKind(null);
+                  setDropInsertTarget(null);
                   setIsDraggingPhoto(false);
                   if (photoId) {
                     insertNewSpreadWithPhoto(photoId, spreads.length, 'spread');
                   }
                 }}
                 className={`rounded-md border-2 border-dashed py-5 text-center text-xs transition-colors ${
-                  dropEndKind === 'spread' ||
-                  (crossMoveTarget?.type === 'insert' && crossMoveTarget.kind === 'spread')
+                  (dropInsertTarget?.idx === spreads.length &&
+                    dropInsertTarget.kind === 'spread') ||
+                  (crossMoveTarget?.type === 'insert' &&
+                    crossMoveTarget.insertIdx === spreads.length &&
+                    crossMoveTarget.kind === 'spread')
                     ? 'border-[#2563EB] bg-[#2563EB]/12 font-medium text-[#2563EB]'
                     : 'border-[#D4D4D8] bg-white/70 text-[#52525B]'
                 }`}
@@ -2341,11 +2644,14 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                   }}
                   onDragEnd={() => {
                     setIsDraggingPhoto(false);
-                    setDropInsertIdx(null);
-                    setDropEndKind(null);
+                    setDropInsertTarget(null);
                     setDropSpreadIdx(null);
                   }}
-                  className="group relative flex w-24 shrink-0 cursor-grab flex-col rounded border border-[#E4E4E7] bg-[#FAFAFA] p-1 hover:border-[#111113]"
+                  className={`group relative flex w-24 shrink-0 cursor-grab flex-col rounded p-1 ${
+                    used > 1
+                      ? 'border-[3px] border-amber-500 bg-amber-50/40'
+                      : 'border border-[#E4E4E7] bg-[#FAFAFA] hover:border-[#111113]'
+                  }`}
                 >
                   <div className="relative h-14 w-full overflow-hidden rounded-xs bg-[#EFEFED]">
                     <img
@@ -2454,7 +2760,7 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
         <div className="flex items-center justify-between border-b border-[#E4E4E7] px-5 py-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111113]">
             <Palette className="h-3.5 w-3.5" />
-            <span>Step 3 · Page &amp; Book Style</span>
+            <span>Step 4 · Page &amp; Frame Style</span>
           </div>
         </div>
 
@@ -2532,9 +2838,9 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                   <input
                     type="range"
                     min={10}
-                    max={activeSpread.kind === 'spread' ? 92 : 96}
+                    max={100}
                     step={1}
-                    value={Math.round(selectedItem.wPct)}
+                    value={Math.min(100, Math.round(selectedItem.wPct))}
                     onChange={(e) =>
                       scaleFramedItemProportionally(
                         selectedItem,
@@ -2546,6 +2852,59 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                   />
                 </div>
               )}
+
+              <div>
+                <div className="mb-1.5 text-[11px] text-[#52525B]">
+                  Max Size (Keep Aspect · No Bleed)
+                </div>
+                {activeSpread.kind === 'spread' ? (
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => fitSelectedItemMaxNoBleed(selectedItem, 'page-margin')}
+                      title="Fill inside this page's margin guides without crossing into bleed"
+                      className="rounded border border-[#E4E4E7] bg-[#FAFAFA] py-1.5 text-[10px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                    >
+                      Page Margin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fitSelectedItemMaxNoBleed(selectedItem, 'page-trim')}
+                      title="Fill proportionally right up to this page's trim edge without going over the bleed"
+                      className="rounded border border-[#E4E4E7] bg-[#FAFAFA] py-1.5 text-[10px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                    >
+                      Page Trim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fitSelectedItemMaxNoBleed(selectedItem, 'spread-trim')}
+                      title="Fill proportionally across both pages up to the trim edge without going over the bleed"
+                      className="rounded border border-[#E4E4E7] bg-[#FAFAFA] py-1.5 text-[10px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                    >
+                      Spread Trim
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => fitSelectedItemMaxNoBleed(selectedItem, 'page-margin')}
+                      title="Fill inside the page margin guides without going over the bleed"
+                      className="rounded border border-[#E4E4E7] bg-[#FAFAFA] py-1.5 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                    >
+                      Inside Margin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fitSelectedItemMaxNoBleed(selectedItem, 'page-trim')}
+                      title="Maximize proportionally up to the trim edge without going over the bleed"
+                      className="rounded border border-[#E4E4E7] bg-[#FAFAFA] py-1.5 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5]"
+                    >
+                      Max to Trim
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label className="text-[11px] text-[#52525B]">Caption</label>
@@ -2781,17 +3140,32 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               )}
             </div>
 
-            {(activeSpread.blurredBackground?.enabled || activeSpread.items.length > 0) && (() => {
+            {(activeSpread.blurredBackground?.enabled ||
+              activeSpread.items.length > 0 ||
+              bgTexturePhotos.length > 0) && (() => {
               const bg = activeSpread.blurredBackground;
-              const fallbackPhotoId = bg?.photoId || activeSpread.items[0]?.photoId || '';
+              const fallbackPhotoId =
+                bg?.photoId ||
+                activeSpread.items[0]?.photoId ||
+                bgTexturePhotos[0]?.id ||
+                '';
+              const fallbackIsTex = Boolean(photosMap[fallbackPhotoId]?.isBackgroundTexture);
               const currentBg: BlurredBackgroundEffect = bg ?? {
                 enabled: false,
                 photoId: fallbackPhotoId,
-                blurAmount: DEFAULT_BLUR_SETTINGS.blurAmount,
-                noiseAmount: DEFAULT_BLUR_SETTINGS.noiseAmount,
+                blurEnabled: !fallbackIsTex,
+                blurAmount: fallbackIsTex
+                  ? DEFAULT_TEXTURE_BG_SETTINGS.blurAmount
+                  : DEFAULT_BLUR_SETTINGS.blurAmount,
+                noiseAmount: fallbackIsTex
+                  ? DEFAULT_TEXTURE_BG_SETTINGS.noiseAmount
+                  : DEFAULT_BLUR_SETTINGS.noiseAmount,
                 noiseScale: DEFAULT_BLUR_SETTINGS.noiseScale,
-                saturation: DEFAULT_BLUR_SETTINGS.saturation,
+                saturation: fallbackIsTex
+                  ? DEFAULT_TEXTURE_BG_SETTINGS.saturation
+                  : DEFAULT_BLUR_SETTINGS.saturation,
               };
+              const isBlurChecked = currentBg.blurEnabled !== false;
               const updateBlurBg = (patch: Partial<BlurredBackgroundEffect>) => {
                 updateSpread(activeSpread.id, (sp) => ({
                   ...sp,
@@ -2807,54 +3181,141 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
               return (
                 <div className="space-y-2.5 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3">
                   <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-[#111113]">
-                    <span>Blurred Photo Background</span>
+                    <span>
+                      {bgTexturePhotos.length > 0
+                        ? 'Image / Texture Background'
+                        : 'Blurred Photo Background'}
+                    </span>
                     <input
                       type="checkbox"
                       checked={Boolean(currentBg.enabled)}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const targetId = currentBg.photoId || fallbackPhotoId;
+                        const targetTex = Boolean(photosMap[targetId]?.isBackgroundTexture);
                         updateBlurBg({
                           enabled: e.target.checked,
-                          photoId: currentBg.photoId || fallbackPhotoId,
-                        })
-                      }
+                          photoId: targetId,
+                          blurEnabled:
+                            bg?.blurEnabled !== undefined ? bg.blurEnabled : !targetTex,
+                        });
+                      }}
                       className="h-3.5 w-3.5 accent-[#2563EB]"
                     />
                   </label>
 
                   {currentBg.enabled && (
                     <div className="space-y-2.5 border-t border-[#E4E4E7] pt-2.5">
-                      {activeSpread.items.length > 1 && (
+                      {(activeSpread.items.length > 0 || bgTexturePhotos.length > 0) && (
                         <div>
-                          <label className="text-[11px] text-[#52525B]">Source Photo</label>
+                          <label className="text-[11px] text-[#52525B]">
+                            Source Image / Texture
+                          </label>
                           <select
                             value={currentBg.photoId}
-                            onChange={(e) => updateBlurBg({ photoId: e.target.value })}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              const isTex = Boolean(photosMap[nextId]?.isBackgroundTexture);
+                              updateBlurBg({
+                                photoId: nextId,
+                                blurEnabled: !isTex,
+                                noiseAmount: isTex ? 0 : DEFAULT_BLUR_SETTINGS.noiseAmount,
+                                saturation: isTex ? 100 : DEFAULT_BLUR_SETTINGS.saturation,
+                              });
+                            }}
                             className="mt-1 w-full rounded border border-[#E4E4E7] bg-white px-2 py-1 text-[11px] text-[#111113]"
                           >
-                            {activeSpread.items.map((it, idx) => (
-                              <option key={it.id} value={it.photoId}>
-                                {idx + 1}. {photosMap[it.photoId]?.filename || it.photoId}
-                              </option>
-                            ))}
+                            {bgTexturePhotos.length > 0 && (
+                              <optgroup label="BG Folder Textures (Unblurred)">
+                                {bgTexturePhotos.map((tex) => (
+                                  <option key={tex.id} value={tex.id}>
+                                    {tex.filename}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {activeSpread.items.length > 0 && (
+                              <optgroup label="Photos on This Spread">
+                                {activeSpread.items.map((it, idx) => (
+                                  <option key={it.id} value={it.photoId}>
+                                    {idx + 1}. {photosMap[it.photoId]?.filename || it.photoId}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
                           </select>
                         </div>
                       )}
 
-                      <div>
-                        <div className="flex justify-between text-[11px] text-[#52525B]">
-                          <span>Blur Amount</span>
-                          <span className="font-mono tabular-nums">{currentBg.blurAmount}px</span>
+                      {bgTexturePhotos.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {bgTexturePhotos.slice(0, 12).map((tex) => {
+                            const selectedTex = currentBg.photoId === tex.id;
+                            return (
+                              <button
+                                key={tex.id}
+                                type="button"
+                                title={`Use BG texture: ${tex.filename} (blur unchecked)`}
+                                onClick={() =>
+                                  updateBlurBg({
+                                    enabled: true,
+                                    photoId: tex.id,
+                                    blurEnabled: false,
+                                    noiseAmount: 0,
+                                    saturation: 100,
+                                  })
+                                }
+                                className={`h-7 w-7 overflow-hidden rounded border transition-all ${
+                                  selectedTex
+                                    ? 'border-[#2563EB] ring-2 ring-[#2563EB]/40'
+                                    : 'border-[#D4D4D8] hover:border-[#111113]'
+                                }`}
+                              >
+                                <img
+                                  src={getThumbUrl(tex, tex.id)}
+                                  alt={tex.filename}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            );
+                          })}
                         </div>
+                      )}
+
+                      <label className="flex cursor-pointer items-center justify-between gap-2 rounded border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111113]">
+                        <span>Blur Background</span>
                         <input
-                          type="range"
-                          min={0}
-                          max={150}
-                          step={1}
-                          value={currentBg.blurAmount}
-                          onChange={(e) => updateBlurBg({ blurAmount: Number(e.target.value) })}
-                          className="mt-1 w-full accent-[#2563EB]"
+                          type="checkbox"
+                          checked={isBlurChecked}
+                          onChange={(e) =>
+                            updateBlurBg({
+                              blurEnabled: e.target.checked,
+                              blurAmount:
+                                e.target.checked && currentBg.blurAmount <= 0
+                                  ? DEFAULT_BLUR_SETTINGS.blurAmount
+                                  : currentBg.blurAmount,
+                            })
+                          }
+                          className="h-3.5 w-3.5 accent-[#2563EB]"
                         />
-                      </div>
+                      </label>
+
+                      {isBlurChecked && (
+                        <div>
+                          <div className="flex justify-between text-[11px] text-[#52525B]">
+                            <span>Blur Amount</span>
+                            <span className="font-mono tabular-nums">{currentBg.blurAmount}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={150}
+                            step={1}
+                            value={currentBg.blurAmount}
+                            onChange={(e) => updateBlurBg({ blurAmount: Number(e.target.value) })}
+                            className="mt-1 w-full accent-[#2563EB]"
+                          />
+                        </div>
+                      )}
 
                       <div>
                         <div className="flex justify-between text-[11px] text-[#52525B]">
@@ -2872,21 +3333,25 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                         />
                       </div>
 
-                      <div>
-                        <div className="flex justify-between text-[11px] text-[#52525B]">
-                          <span>Noise Scale</span>
-                          <span className="font-mono tabular-nums">{currentBg.noiseScale.toFixed(1)}×</span>
+                      {currentBg.noiseAmount > 0 && (
+                        <div>
+                          <div className="flex justify-between text-[11px] text-[#52525B]">
+                            <span>Noise Scale</span>
+                            <span className="font-mono tabular-nums">
+                              {currentBg.noiseScale.toFixed(1)}×
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={4}
+                            step={0.1}
+                            value={currentBg.noiseScale}
+                            onChange={(e) => updateBlurBg({ noiseScale: Number(e.target.value) })}
+                            className="mt-1 w-full accent-[#2563EB]"
+                          />
                         </div>
-                        <input
-                          type="range"
-                          min={0.5}
-                          max={4}
-                          step={0.1}
-                          value={currentBg.noiseScale}
-                          onChange={(e) => updateBlurBg({ noiseScale: Number(e.target.value) })}
-                          className="mt-1 w-full accent-[#2563EB]"
-                        />
-                      </div>
+                      )}
 
                       <div>
                         <div className="flex justify-between text-[11px] text-[#52525B]">
@@ -2908,177 +3373,318 @@ export const BookStudioView: React.FC<BookStudioViewProps> = ({
                 </div>
               );
             })()}
+
+            {(() => {
+              const isSpreadKind = activeSpread.kind === 'spread';
+              const effectiveScope: 'both' | 'left' | 'right' = isSpreadKind
+                ? pageBorderScope
+                : 'both';
+              const itemMatchesScope = (it: SpreadPhotoItem) => {
+                if (!isSpreadKind || effectiveScope === 'both') return true;
+                const cx = it.xPct + it.wPct / 2;
+                return effectiveScope === 'left' ? cx < 50 : cx >= 50;
+              };
+              const targetFramedItems = activeSpread.items.filter(
+                (it) => !it.fullBleed && itemMatchesScope(it)
+              );
+              const sampleItem = targetFramedItems[0];
+              const targetOv =
+                !isSpreadKind
+                  ? activeSpread.rightPageOverrides ||
+                    activeSpread.leftPageOverrides ||
+                    activeSpread.spreadOverrides
+                  : effectiveScope === 'left'
+                  ? activeSpread.leftPageOverrides || activeSpread.spreadOverrides
+                  : effectiveScope === 'right'
+                  ? activeSpread.rightPageOverrides || activeSpread.spreadOverrides
+                  : activeSpread.spreadOverrides ||
+                    activeSpread.leftPageOverrides ||
+                    activeSpread.rightPageOverrides;
+              const targetBg =
+                effectiveScope === 'right'
+                  ? rightPageBg
+                  : effectiveScope === 'left'
+                  ? leftPageBg
+                  : leftPageBg;
+
+              const currentEnabled =
+                targetOv?.frameEnabled ??
+                sampleItem?.frameOverride?.enabled ??
+                project.globalDesign.frameEnabled;
+              const currentWidth = currentEnabled
+                ? targetOv?.frameWidthPx ??
+                  sampleItem?.frameOverride?.widthPx ??
+                  project.globalDesign.frameWidthPx
+                : 0;
+              const currentRadius =
+                targetOv?.cornerRadiusPx ??
+                sampleItem?.frameOverride?.radiusPx ??
+                project.globalDesign.cornerRadiusPx;
+              const currentColor = resolveContrastFrameColor(
+                targetBg,
+                targetOv?.frameColor ??
+                  sampleItem?.frameOverride?.color ??
+                  project.globalDesign.frameColor
+              );
+
+              const hasPageBorderOverride =
+                targetOv?.frameEnabled !== undefined ||
+                targetOv?.frameWidthPx !== undefined ||
+                targetOv?.cornerRadiusPx !== undefined ||
+                targetOv?.frameColor !== undefined ||
+                targetFramedItems.some((it) => it.frameOverride !== undefined);
+
+              const applyPageBorderPatch = (patch: {
+                frameEnabled?: boolean;
+                frameWidthPx?: number;
+                cornerRadiusPx?: number;
+                frameColor?: string;
+              }) => {
+                updateSpread(activeSpread.id, (sp) => {
+                  const spIsSpread = sp.kind === 'spread';
+                  const matches = (it: SpreadPhotoItem) => {
+                    if (!spIsSpread || effectiveScope === 'both') return true;
+                    const cx = it.xPct + it.wPct / 2;
+                    return effectiveScope === 'left' ? cx < 50 : cx >= 50;
+                  };
+                  const nextSp: BookSpread = {
+                    ...sp,
+                    manuallyEdited: true,
+                    items: sp.items.map((it) => {
+                      if (it.fullBleed || !matches(it)) return it;
+                      const prevOv = it.frameOverride || {};
+                      return {
+                        ...it,
+                        frameOverride: {
+                          ...prevOv,
+                          ...(patch.frameEnabled !== undefined
+                            ? { enabled: patch.frameEnabled }
+                            : {}),
+                          ...(patch.frameWidthPx !== undefined
+                            ? { widthPx: patch.frameWidthPx }
+                            : {}),
+                          ...(patch.cornerRadiusPx !== undefined
+                            ? { radiusPx: patch.cornerRadiusPx }
+                            : {}),
+                          ...(patch.frameColor !== undefined
+                            ? { color: patch.frameColor }
+                            : !prevOv.color
+                            ? { color: currentColor }
+                            : {}),
+                        },
+                      };
+                    }),
+                  };
+                  if (!spIsSpread || effectiveScope === 'both') {
+                    nextSp.spreadOverrides = { ...sp.spreadOverrides, ...patch };
+                    nextSp.leftPageOverrides = { ...sp.leftPageOverrides, ...patch };
+                    nextSp.rightPageOverrides = { ...sp.rightPageOverrides, ...patch };
+                  } else if (effectiveScope === 'left') {
+                    nextSp.leftPageOverrides = { ...sp.leftPageOverrides, ...patch };
+                  } else {
+                    nextSp.rightPageOverrides = { ...sp.rightPageOverrides, ...patch };
+                  }
+                  return nextSp;
+                });
+              };
+
+              const resetPageBorders = () => {
+                const stripBorderFields = (ov: BookSpread['leftPageOverrides']) => {
+                  if (!ov) return undefined;
+                  const next = { ...ov };
+                  delete next.frameEnabled;
+                  delete next.frameWidthPx;
+                  delete next.frameColor;
+                  delete next.cornerRadiusPx;
+                  return Object.keys(next).length > 0 ? next : undefined;
+                };
+                updateSpread(activeSpread.id, (sp) => {
+                  const spIsSpread = sp.kind === 'spread';
+                  const matches = (it: SpreadPhotoItem) => {
+                    if (!spIsSpread || effectiveScope === 'both') return true;
+                    const cx = it.xPct + it.wPct / 2;
+                    return effectiveScope === 'left' ? cx < 50 : cx >= 50;
+                  };
+                  return {
+                    ...sp,
+                    items: sp.items.map((it) =>
+                      !matches(it) ? it : { ...it, frameOverride: undefined }
+                    ),
+                    ...(!spIsSpread || effectiveScope === 'both'
+                      ? {
+                          spreadOverrides: stripBorderFields(sp.spreadOverrides),
+                          leftPageOverrides: stripBorderFields(sp.leftPageOverrides),
+                          rightPageOverrides: stripBorderFields(sp.rightPageOverrides),
+                        }
+                      : effectiveScope === 'left'
+                      ? { leftPageOverrides: stripBorderFields(sp.leftPageOverrides) }
+                      : { rightPageOverrides: stripBorderFields(sp.rightPageOverrides) }),
+                  };
+                });
+              };
+
+              return (
+                <div className="space-y-2.5 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#111113]">
+                      {isSpreadKind
+                        ? 'Borders & Corners (This Page)'
+                        : 'Borders & Corners (Single Page)'}
+                    </span>
+                    {hasPageBorderOverride && (
+                      <button
+                        type="button"
+                        onClick={resetPageBorders}
+                        className="text-[10px] font-medium text-[#52525B] hover:text-[#111113]"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+
+                  {isSpreadKind && (
+                    <div className="grid grid-cols-3 gap-1 rounded bg-[#E4E4E7]/70 p-0.5">
+                      {(
+                        [
+                          ['both', 'Both'],
+                          ['left', 'Left Pg'],
+                          ['right', 'Right Pg'],
+                        ] as const
+                      ).map(([sc, label]) => (
+                        <button
+                          key={sc}
+                          type="button"
+                          onClick={() => setPageBorderScope(sc)}
+                          className={`rounded py-1 text-[10px] font-medium transition-colors ${
+                            effectiveScope === sc
+                              ? 'bg-white text-[#111113] shadow-xs'
+                              : 'text-[#52525B] hover:text-[#111113]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="flex justify-between text-[11px] text-[#52525B]">
+                      <span>Page Border Width</span>
+                      <span className="font-mono tabular-nums">
+                        {currentWidth === 0 ? 'Off' : `${currentWidth}px`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={12}
+                      step={0.5}
+                      value={currentWidth}
+                      onChange={(e) => {
+                        const w = Number(e.target.value);
+                        applyPageBorderPatch({
+                          frameEnabled: w > 0,
+                          frameWidthPx: w,
+                          cornerRadiusPx: currentRadius,
+                          frameColor: currentColor,
+                        });
+                      }}
+                      className="mt-1 w-full accent-[#2563EB]"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px] text-[#52525B]">
+                      <span>Page Rounded Corners</span>
+                      <span className="font-mono tabular-nums">{currentRadius}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={32}
+                      step={1}
+                      value={currentRadius}
+                      onChange={(e) =>
+                        applyPageBorderPatch({ cornerRadiusPx: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full accent-[#2563EB]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#52525B]">Page Border Color</span>
+                    <input
+                      type="color"
+                      value={currentColor}
+                      onChange={(e) =>
+                        applyPageBorderPatch({
+                          frameColor: e.target.value,
+                          frameEnabled: currentWidth > 0 ? true : undefined,
+                        })
+                      }
+                      className="h-6 w-10 cursor-pointer rounded border border-[#E4E4E7]"
+                    />
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="space-y-3 border-b border-[#E4E4E7] pb-5">
             <div className="flex items-center gap-1.5 font-semibold text-[#111113]">
               <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Book Style (All Pages)</span>
+              <span>All-Pages Settings</span>
             </div>
-
-            <div className="grid grid-cols-2 gap-1.5">
-              {VISUAL_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() =>
-                    onUpdateProject({
-                      ...project,
-                      globalDesign: {
-                        ...project.globalDesign,
-                        visualStylePreset: preset.id,
-                        backgroundColor: preset.bg,
-                        textColor: preset.text,
-                        frameEnabled: preset.frameEnabled,
-                        frameWidthPx: preset.frameWidthPx,
-                        frameColor: preset.frameColor,
-                        marginMm: preset.marginMm,
-                        gapMm: preset.gapMm,
-                      },
-                    })
-                  }
-                  className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
-                    project.globalDesign.visualStylePreset === preset.id
-                      ? 'border-[#2563EB] bg-[#2563EB]/8 text-[#2563EB]'
-                      : 'border-[#E4E4E7] bg-[#FAFAFA] text-[#111113] hover:bg-[#F4F4F5]'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              ))}
+            <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 text-[11px] text-[#52525B] space-y-1.5">
+              {(() => {
+                const dateCfg = resolvePageDateSettings(project.globalDesign);
+                return (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span>Book page color</span>
+                      <span className="flex items-center gap-1.5 font-mono text-[#111113]">
+                        <span
+                          className="inline-block h-3 w-3 rounded-xs border border-[#D4D4D8]"
+                          style={{ backgroundColor: project.globalDesign.backgroundColor }}
+                        />
+                        {project.globalDesign.backgroundColor}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Borders &amp; corners</span>
+                      <span className="font-mono text-[#111113]">
+                        {project.globalDesign.frameEnabled
+                          ? `${project.globalDesign.frameWidthPx}px`
+                          : 'Off'}{' '}
+                        · {project.globalDesign.cornerRadiusPx}px radius
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Corner dates</span>
+                      <span className="font-medium text-[#111113]">
+                        {!dateCfg.enabled
+                          ? 'Hidden'
+                          : dateCfg.fullBleedMode === 'hide'
+                          ? `${dateCfg.standardStyle.verticalPosition === 'bottom' ? 'Bottom' : 'Top'} (hidden on bleed)`
+                          : dateCfg.fullBleedMode === 'custom'
+                          ? `${dateCfg.standardStyle.verticalPosition === 'bottom' ? 'Bottom' : 'Top'} (custom bleed)`
+                          : `${dateCfg.standardStyle.verticalPosition === 'bottom' ? 'Bottom' : 'Top'} (all pages)`}
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <div>
-                <label className="text-[11px] text-[#52525B]">Book Page Color</label>
-                <input
-                  type="color"
-                  value={project.globalDesign.backgroundColor}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      ...project,
-                      globalDesign: {
-                        ...project.globalDesign,
-                        backgroundColor: e.target.value,
-                      },
-                    })
-                  }
-                  className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] text-[#52525B]">Border Color</label>
-                <input
-                  type="color"
-                  value={project.globalDesign.frameColor}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      ...project,
-                      globalDesign: {
-                        ...project.globalDesign,
-                        frameColor: e.target.value,
-                      },
-                    })
-                  }
-                  className="mt-1 h-8 w-full cursor-pointer rounded border border-[#E4E4E7]"
-                />
-              </div>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[#111113]">
-              <input
-                type="checkbox"
-                checked={project.globalDesign.frameEnabled}
-                onChange={(e) =>
-                  onUpdateProject({
-                    ...project,
-                    globalDesign: {
-                      ...project.globalDesign,
-                      frameEnabled: e.target.checked,
-                    },
-                  })
-                }
-                className="h-3.5 w-3.5 accent-[#2563EB]"
-              />
-              <span>Photo borders / frames</span>
-            </label>
-
-            {project.globalDesign.frameEnabled && (
-              <div>
-                <div className="flex justify-between text-[11px] text-[#52525B]">
-                  <span>Border Width</span>
-                  <span className="font-mono tabular-nums">
-                    {project.globalDesign.frameWidthPx}px
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={24}
-                  value={project.globalDesign.frameWidthPx}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      ...project,
-                      globalDesign: {
-                        ...project.globalDesign,
-                        frameWidthPx: Number(e.target.value),
-                      },
-                    })
-                  }
-                  className="mt-1 w-full accent-[#2563EB]"
-                />
-              </div>
+            {onGoToGlobalSettings && (
+              <button
+                type="button"
+                onClick={onGoToGlobalSettings}
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-[#E4E4E7] bg-white py-2 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5]"
+              >
+                <span>Open Step 3: All Pages Settings</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
             )}
-
-            <div>
-              <div className="flex justify-between text-[11px] text-[#52525B]">
-                <span>Page Margin</span>
-                <span className="font-mono tabular-nums">
-                  {project.globalDesign.marginMm}mm
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={40}
-                value={project.globalDesign.marginMm}
-                onChange={(e) =>
-                  onUpdateProject({
-                    ...project,
-                    globalDesign: {
-                      ...project.globalDesign,
-                      marginMm: Number(e.target.value),
-                    },
-                  })
-                }
-                className="mt-1 w-full accent-[#2563EB]"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] text-[#52525B]">
-                <span>Photo Spacing</span>
-                <span className="font-mono tabular-nums">
-                  {project.globalDesign.gapMm}mm
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={24}
-                value={project.globalDesign.gapMm}
-                onChange={(e) =>
-                  onUpdateProject({
-                    ...project,
-                    globalDesign: {
-                      ...project.globalDesign,
-                      gapMm: Number(e.target.value),
-                    },
-                  })
-                }
-                className="mt-1 w-full accent-[#2563EB]"
-              />
-            </div>
           </div>
 
           {/* Collapsible Advanced Custom CSS */}

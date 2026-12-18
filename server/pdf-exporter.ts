@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import sharp from 'sharp';
-import { PDFDocument, rgb, StandardFonts, PDFPage } from 'pdf-lib';
+import { PDFDocument, PDFPage, PDFFont, rgb, StandardFonts } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
 import type {
   BlurredBackgroundEffect,
   BookProject,
@@ -11,7 +12,16 @@ import type {
   PrintValidationReport,
   SpreadPhotoItem,
 } from '../src/types/studio.ts';
-import { normalizeUserRotationDeg, readOrientedImageBuffer } from './scanner.ts';
+import {
+  findLibraryDuplicates,
+  normalizeUserRotationDeg,
+  readOrientedImageBuffer,
+} from './scanner.ts';
+import {
+  resolvePageDateRenderSpec,
+  resolvePageDateSettings,
+} from '../src/lib/pageDates.ts';
+import { resolveFontBufferForPdf } from './fonts.ts';
 
 const MM_TO_PT = 72 / 25.4;
 
@@ -77,8 +87,10 @@ export function validateProjectForPrint(
     totalPages += pagesInSpread;
 
     spread.items.forEach((item) => {
+      const itemPageNum =
+        isDouble && item.xPct + item.wPct / 2 >= 50 ? startPageNum + 1 : startPageNum;
       const locs = photoUsageMap.get(item.photoId) || [];
-      locs.push({ spreadIndex: sIdx, pageNumber: startPageNum });
+      locs.push({ spreadIndex: sIdx, pageNumber: itemPageNum });
       photoUsageMap.set(item.photoId, locs);
       const photo = photosMap[item.photoId];
       if (!photo) {
@@ -86,7 +98,7 @@ export function validateProjectForPrint(
           id: `missing-rec-${item.id}`,
           severity: 'error',
           spreadIndex: sIdx,
-          pageNumber: startPageNum,
+          pageNumber: itemPageNum,
           itemId: item.id,
           photoId: item.photoId,
           code: 'MISSING_RECORD',
@@ -101,7 +113,7 @@ export function validateProjectForPrint(
           id: `offline-${item.id}`,
           severity: 'error',
           spreadIndex: sIdx,
-          pageNumber: startPageNum,
+          pageNumber: itemPageNum,
           itemId: item.id,
           photoId: photo.id,
           code: 'UNAVAILABLE_SOURCE',
@@ -130,7 +142,7 @@ export function validateProjectForPrint(
           id: `dpi-low-${item.id}`,
           severity: 'info',
           spreadIndex: sIdx,
-          pageNumber: startPageNum,
+          pageNumber: itemPageNum,
           itemId: item.id,
           photoId: photo.id,
           code: 'LOW_RESOLUTION',
@@ -152,7 +164,7 @@ export function validateProjectForPrint(
               id: `bleed-flag-${item.id}`,
               severity: 'warning',
               spreadIndex: sIdx,
-              pageNumber: startPageNum,
+              pageNumber: itemPageNum,
               itemId: item.id,
               photoId: photo.id,
               code: 'EDGE_WITHOUT_BLEED',
@@ -164,7 +176,7 @@ export function validateProjectForPrint(
               id: `safe-${item.id}`,
               severity: 'warning',
               spreadIndex: sIdx,
-              pageNumber: startPageNum,
+              pageNumber: itemPageNum,
               itemId: item.id,
               photoId: photo.id,
               code: 'SAFE_MARGIN',
@@ -184,7 +196,7 @@ export function validateProjectForPrint(
             id: `gutter-${item.id}`,
             severity: 'warning',
             spreadIndex: sIdx,
-            pageNumber: startPageNum,
+            pageNumber: itemPageNum,
             itemId: item.id,
             photoId: photo.id,
             code: 'GUTTER_SLIVER',
@@ -200,7 +212,7 @@ export function validateProjectForPrint(
           id: `oob-${item.id}`,
           severity: 'warning',
           spreadIndex: sIdx,
-          pageNumber: startPageNum,
+          pageNumber: itemPageNum,
           itemId: item.id,
           photoId: photo.id,
           code: 'OUT_OF_BOUNDS',
@@ -227,6 +239,31 @@ export function validateProjectForPrint(
           .join(', ')}).`,
         detail:
           'This photograph is shown on more than one page/spread. Remove any unintended duplicate placement in 3. Edit Pages.',
+      });
+    }
+  }
+
+  const { groups: dupGroups } = findLibraryDuplicates({
+    version: 1,
+    rootFolders: [],
+    photos: photosMap,
+  });
+  for (const grp of dupGroups) {
+    const usedCopies = grp.photoIds.filter((pid) => (photoUsageMap.get(pid)?.length || 0) > 0);
+    if (usedCopies.length > 1) {
+      const firstLoc = photoUsageMap.get(usedCopies[1])?.[0];
+      issues.push({
+        id: `dup-copy-${grp.id}`,
+        severity: 'warning',
+        spreadIndex: firstLoc?.spreadIndex,
+        pageNumber: firstLoc?.pageNumber,
+        photoId: usedCopies[1],
+        code: 'DUPLICATE_COPY_IN_BOOK',
+        message: `Duplicate copies of the same photo appear in the book (${usedCopies
+          .map((pid) => photosMap[pid]?.filename || pid)
+          .join(', ')}).`,
+        detail:
+          'Separate duplicate file copies are placed on different pages. Keep only one copy in 1. Photos or remove the extra copy in 3. Edit Pages.',
       });
     }
   }
@@ -322,7 +359,9 @@ async function renderBlurredBackgroundJpeg(
   sliceSide: 'left' | 'right' | 'full',
   quality: number
 ): Promise<Buffer> {
-  const maxW = Math.min(1800, Math.max(240, Math.round(targetWidthPx)));
+  const blurOn = effect.blurEnabled !== false && effect.blurAmount > 0;
+  const maxAllowedW = blurOn ? 1800 : 4200;
+  const maxW = Math.min(maxAllowedW, Math.max(240, Math.round(targetWidthPx)));
   const ratio = targetHeightPx / Math.max(1, targetWidthPx);
   const outW = maxW;
   const outH = Math.max(120, Math.round(outW * ratio));
@@ -332,19 +371,21 @@ async function renderBlurredBackgroundJpeg(
     normalizeUserRotationDeg(photo.userRotationDeg)
   );
 
-  let pipeline = sharp(oriented.buffer, { failOn: 'none' })
-    .resize({
-      width: outW,
-      height: outH,
-      fit: 'cover',
-      position: 'centre',
-    })
-    .modulate({
+  let pipeline = sharp(oriented.buffer, { failOn: 'none' }).resize({
+    width: outW,
+    height: outH,
+    fit: 'cover',
+    position: 'centre',
+  });
+
+  if (Math.abs((effect.saturation ?? 100) - 100) > 1) {
+    pipeline = pipeline.modulate({
       saturation: Math.max(0, Math.min(2.5, effect.saturation / 100)),
     });
+  }
 
-  // Scale CSS blur radius to match output resolution cleanly
-  const sigma = Math.max(0, (effect.blurAmount * (outW / 900)) * 0.65);
+  // Scale CSS blur radius to match output resolution cleanly when blur is enabled
+  const sigma = blurOn ? Math.max(0, effect.blurAmount * (outW / 900) * 0.65) : 0;
   if (sigma >= 0.35) {
     pipeline = pipeline.blur(Math.min(200, sigma));
   }
@@ -470,12 +511,171 @@ export async function generateProjectPdf(
   options: PdfExportOptions
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
+  pdfDoc.registerFontkit(fontkit as unknown as Parameters<typeof pdfDoc.registerFontkit>[0]);
   pdfDoc.setTitle(project.title);
   pdfDoc.setAuthor(project.author || 'VibeBook Studio');
   pdfDoc.setSubject(project.subtitle || 'Photographic Book');
   pdfDoc.setCreator('VibeBook Photobook Studio');
 
+  const fontTimes = await pdfDoc.embedFont(StandardFonts.TimesRoman);
   const serifFont = await pdfDoc.embedFont(StandardFonts.TimesRomanItalic);
+  const fontHelvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontCourier = await pdfDoc.embedFont(StandardFonts.Courier);
+  const dateSettings = resolvePageDateSettings(project.globalDesign);
+  const customFontCache = new Map<string, PDFFont | null>();
+
+  async function resolvePdfFont(style: {
+    fontFamily: string;
+    customFontFamily?: string;
+    customFontFileId?: string;
+  }): Promise<PDFFont> {
+    const key = `${style.customFontFileId || ''}::${style.customFontFamily || ''}`;
+    if (style.customFontFileId || style.customFontFamily) {
+      if (customFontCache.has(key)) {
+        const hit = customFontCache.get(key);
+        if (hit) return hit;
+      } else {
+        const buf = resolveFontBufferForPdf(
+          style.customFontFileId,
+          style.customFontFamily
+        );
+        if (buf) {
+          try {
+            const embedded = await pdfDoc.embedFont(buf, { subset: true });
+            customFontCache.set(key, embedded);
+            return embedded;
+          } catch {
+            try {
+              const embeddedNoSubset = await pdfDoc.embedFont(buf, { subset: false });
+              customFontCache.set(key, embeddedNoSubset);
+              return embeddedNoSubset;
+            } catch {
+              customFontCache.set(key, null);
+            }
+          }
+        } else {
+          customFontCache.set(key, null);
+        }
+      }
+    }
+
+    return style.fontFamily === 'serif'
+      ? fontTimes
+      : style.fontFamily === 'serif-italic'
+      ? serifFont
+      : style.fontFamily === 'mono'
+      ? fontCourier
+      : fontHelvetica;
+  }
+
+  async function drawPageCornerDateOnPdf(
+    pdfPage: PDFPage,
+    spread: BookSpread,
+    side: 'left' | 'right',
+    pageOriginXPt: number,
+    pageOriginYPt: number,
+    pageTrimWPt: number,
+    pageTrimHPt: number
+  ): Promise<void> {
+    const dateSpec = resolvePageDateRenderSpec(
+      spread,
+      side,
+      photosMap,
+      dateSettings
+    );
+    if (!dateSpec) return;
+
+    const { text, style } = dateSpec;
+    const activeFont = await resolvePdfFont(style);
+
+    const fontSize = Math.max(2, style.fontSizePt);
+    const textWidth = activeFont.widthOfTextAtSize(text, fontSize);
+    const textHeight = activeFont.heightAtSize(fontSize, { descender: false });
+    const hasBackdrop = style.backdropMode !== 'none';
+    const padX = hasBackdrop ? Math.max(3, fontSize * 0.55) : 0;
+    const padY = hasBackdrop ? Math.max(2, fontSize * 0.3) : 0;
+    const boxW = textWidth + padX * 2;
+    const boxH = textHeight + padY * 2;
+
+    const verticalInsetPt = style.offsetVerticalMm * MM_TO_PT;
+    const sideInsetPt = style.offsetSideMm * MM_TO_PT;
+
+    const boxY =
+      style.verticalPosition === 'bottom'
+        ? pageOriginYPt + verticalInsetPt
+        : pageOriginYPt + pageTrimHPt - verticalInsetPt - boxH;
+    const boxX =
+      side === 'left'
+        ? pageOriginXPt + sideInsetPt
+        : pageOriginXPt + pageTrimWPt - sideInsetPt - boxW;
+
+    if (style.shadowEnabled) {
+      const shCol = hexToRgb(style.shadowColor);
+      const baseAlpha = Math.max(0.05, Math.min(1, style.shadowOpacity));
+      const blurSpread = Math.max(0.6, style.shadowBlurPx * 0.25);
+
+      if (hasBackdrop) {
+        // Soft layered rectangle shadow beneath tag/box
+        pdfPage.drawRectangle({
+          x: boxX - blurSpread * 0.6,
+          y: boxY - blurSpread * 0.9 - 0.8,
+          width: boxW + blurSpread * 1.2,
+          height: boxH + blurSpread * 1.2,
+          color: rgb(shCol.r, shCol.g, shCol.b),
+          opacity: baseAlpha * 0.22,
+        });
+        pdfPage.drawRectangle({
+          x: boxX - blurSpread * 0.2,
+          y: boxY - blurSpread * 0.4 - 0.6,
+          width: boxW + blurSpread * 0.4,
+          height: boxH + blurSpread * 0.4,
+          color: rgb(shCol.r, shCol.g, shCol.b),
+          opacity: baseAlpha * 0.35,
+        });
+      } else {
+        // Soft halo + drop shadow behind plain text
+        const rPt = Math.max(0.35, blurSpread * 0.45);
+        const offsets: Array<[number, number, number]> = [
+          [0, -1.1, 0.48],
+          [0.4, -0.9, 0.3],
+          [-rPt, -rPt, 0.22],
+          [rPt, -rPt, 0.22],
+          [0, rPt * 0.5, 0.16],
+        ];
+        for (const [dx, dy, factor] of offsets) {
+          pdfPage.drawText(text, {
+            x: boxX + padX + dx,
+            y: boxY + padY + dy,
+            size: fontSize,
+            font: activeFont,
+            color: rgb(shCol.r, shCol.g, shCol.b),
+            opacity: baseAlpha * factor,
+          });
+        }
+      }
+    }
+
+    if (hasBackdrop) {
+      const bgCol = hexToRgb(style.backgroundColor);
+      pdfPage.drawRectangle({
+        x: boxX,
+        y: boxY,
+        width: boxW,
+        height: boxH,
+        color: rgb(bgCol.r, bgCol.g, bgCol.b),
+        opacity: Math.max(0, Math.min(1, style.backgroundOpacity)),
+      });
+    }
+
+    const txtCol = hexToRgb(style.textColor);
+    pdfPage.drawText(text, {
+      x: boxX + padX,
+      y: boxY + padY,
+      size: fontSize,
+      font: activeFont,
+      color: rgb(txtCol.r, txtCol.g, txtCol.b),
+    });
+  }
 
   const { widthMm, heightMm, bleedMm } = project.format;
   const activeBleedMm = options.includeBleed ? bleedMm : 0;
@@ -507,8 +707,12 @@ export async function generateProjectPdf(
       const bgEff = spec.spread.blurredBackground;
       const bgPhoto = photosMap[bgEff.photoId];
       if (bgPhoto && bgPhoto.status === 'online' && fs.existsSync(bgPhoto.absolutePath)) {
-        const bgTargetW = ((spreadTotalWMm + activeBleedMm * 2) / 25.4) * Math.min(180, options.targetDpi);
-        const bgTargetH = ((heightMm + activeBleedMm * 2) / 25.4) * Math.min(180, options.targetDpi);
+        const bgDpi =
+          bgEff.blurEnabled === false
+            ? options.targetDpi
+            : Math.min(180, options.targetDpi);
+        const bgTargetW = ((spreadTotalWMm + activeBleedMm * 2) / 25.4) * bgDpi;
+        const bgTargetH = ((heightMm + activeBleedMm * 2) / 25.4) * bgDpi;
         const sliceSide: 'left' | 'right' | 'full' =
           isSpread && spec.side !== 'full-spread' ? spec.side : 'full';
         const bgJpg = await renderBlurredBackgroundJpeg(
@@ -594,12 +798,27 @@ export async function generateProjectPdf(
         }
       }
 
+      const pageOv = !isSpread
+        ? spec.spread.rightPageOverrides ||
+          spec.spread.leftPageOverrides ||
+          spec.spread.spreadOverrides
+        : item.xPct + item.wPct / 2 < 50
+        ? spec.spread.leftPageOverrides || spec.spread.spreadOverrides
+        : spec.spread.rightPageOverrides || spec.spread.spreadOverrides;
+
       const frameEnabled =
-        item.frameOverride?.enabled ?? project.globalDesign.frameEnabled;
+        !item.fullBleed &&
+        (item.frameOverride?.enabled ??
+          pageOv?.frameEnabled ??
+          project.globalDesign.frameEnabled);
       const frameWidthPx =
-        item.frameOverride?.widthPx ?? project.globalDesign.frameWidthPx;
+        item.frameOverride?.widthPx ??
+        pageOv?.frameWidthPx ??
+        project.globalDesign.frameWidthPx;
       const frameColor = hexToRgb(
-        item.frameOverride?.color ?? project.globalDesign.frameColor
+        item.frameOverride?.color ??
+          pageOv?.frameColor ??
+          project.globalDesign.frameColor
       );
 
       if (frameEnabled && frameWidthPx > 0) {
@@ -671,6 +890,61 @@ export async function generateProjectPdf(
           font: serifFont,
           color: rgb(textCol.r, textCol.g, textCol.b),
         });
+      }
+    }
+
+    if (dateSettings.enabled) {
+      if (spec.side === 'full-spread') {
+        if (spec.spread.kind === 'spread') {
+          await drawPageCornerDateOnPdf(
+            pdfPage,
+            spec.spread,
+            'left',
+            offsetXPt,
+            offsetYPt,
+            trimWPt / 2,
+            trimHPt
+          );
+          await drawPageCornerDateOnPdf(
+            pdfPage,
+            spec.spread,
+            'right',
+            offsetXPt + trimWPt / 2,
+            offsetYPt,
+            trimWPt / 2,
+            trimHPt
+          );
+        } else if (spec.spread.kind === 'single-left') {
+          await drawPageCornerDateOnPdf(
+            pdfPage,
+            spec.spread,
+            'left',
+            offsetXPt,
+            offsetYPt,
+            trimWPt,
+            trimHPt
+          );
+        } else {
+          await drawPageCornerDateOnPdf(
+            pdfPage,
+            spec.spread,
+            'right',
+            offsetXPt,
+            offsetYPt,
+            trimWPt,
+            trimHPt
+          );
+        }
+      } else {
+        await drawPageCornerDateOnPdf(
+          pdfPage,
+          spec.spread,
+          spec.side,
+          offsetXPt,
+          offsetYPt,
+          trimWPt,
+          trimHPt
+        );
       }
     }
   }

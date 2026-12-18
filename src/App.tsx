@@ -3,6 +3,7 @@ import { BookPlus, Download, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   BookProject,
   CropState,
+  DuplicateGroup,
   EditorialStyle,
   LibraryDatabase,
   LibraryPhoto,
@@ -13,6 +14,7 @@ import type {
 import { api } from './lib/api';
 import { ArchiveView } from './components/ArchiveView';
 import { SequenceAiView } from './components/SequenceAiView';
+import { BookSettingsView } from './components/BookSettingsView';
 import { BookStudioView } from './components/BookStudioView';
 import { PrintExportView } from './components/PrintExportView';
 import { FeaturesView } from './components/FeaturesView';
@@ -20,9 +22,9 @@ import { FolderBrowserModal } from './components/FolderBrowserModal';
 import { RelocationModal } from './components/RelocationModal';
 import { CropModal } from './components/CropModal';
 
-type WorkspaceTab = 'archive' | 'sequence' | 'studio' | 'print' | 'features';
+type WorkspaceTab = 'archive' | 'sequence' | 'settings' | 'studio' | 'print' | 'features';
 
-const APP_VERSION = 'v0.30';
+const APP_VERSION = 'v0.57';
 
 const HEADER_PALETTE = [
   'bg-[#DBEAFE] border-[#93C5FD]', // Crisp Sky Blue
@@ -51,6 +53,121 @@ function pickRandomHeaderColor(): string {
   }
 }
 
+function deduplicateProjectPhotos(
+  proj: BookProject,
+  dupGroups: DuplicateGroup[]
+): { project: BookProject; changed: boolean } {
+  if (dupGroups.length === 0) return { project: proj, changed: false };
+
+  const currentSelectedSet = new Set(proj.selectedPhotoIds);
+  const extraIds = new Set<string>();
+  const redirectMap = new Map<string, string>();
+
+  for (const grp of dupGroups) {
+    let keepId = grp.keepPhotoId;
+    if (currentSelectedSet.size > 0 && !currentSelectedSet.has(keepId)) {
+      const selectedCopy = grp.photoIds.find((id) => currentSelectedSet.has(id));
+      if (selectedCopy) keepId = selectedCopy;
+    }
+    for (const id of grp.photoIds) {
+      if (id !== keepId) {
+        extraIds.add(id);
+        redirectMap.set(id, keepId);
+      }
+    }
+  }
+
+  if (extraIds.size === 0) return { project: proj, changed: false };
+
+  let changed = false;
+
+  const seenSel = new Set<string>();
+  const nextSelected: string[] = [];
+  for (const id of proj.selectedPhotoIds) {
+    const target = extraIds.has(id) ? redirectMap.get(id) : id;
+    if (!target || extraIds.has(target) || seenSel.has(target)) {
+      changed = true;
+      continue;
+    }
+    if (target !== id) changed = true;
+    seenSel.add(target);
+    nextSelected.push(target);
+  }
+
+  const nextSpreadGroups = proj.spreadGroups
+    ?.map((g) => {
+      const seenG = new Set<string>();
+      const nextIds: string[] = [];
+      for (const pid of g.photoIds) {
+        const mapped = extraIds.has(pid) ? redirectMap.get(pid) : pid;
+        if (!mapped || extraIds.has(mapped) || seenG.has(mapped)) {
+          changed = true;
+          continue;
+        }
+        if (mapped !== pid) changed = true;
+        seenG.add(mapped);
+        nextIds.push(mapped);
+      }
+      return { ...g, photoIds: nextIds };
+    })
+    .filter((g) => g.photoIds.length > 0);
+
+  if (
+    proj.spreadGroups &&
+    nextSpreadGroups &&
+    nextSpreadGroups.length !== proj.spreadGroups.length
+  ) {
+    changed = true;
+  }
+
+  const placedPhotoIds = new Set<string>();
+  for (const sp of proj.spreads) {
+    for (const it of sp.items) {
+      if (!extraIds.has(it.photoId)) placedPhotoIds.add(it.photoId);
+    }
+  }
+
+  const nextSpreads = proj.spreads
+    .map((sp) => {
+      let spModified = false;
+      const nextItems = sp.items
+        .map((it) => {
+          if (!extraIds.has(it.photoId)) return it;
+          const keepId = redirectMap.get(it.photoId);
+          if (keepId && !placedPhotoIds.has(keepId)) {
+            placedPhotoIds.add(keepId);
+            spModified = true;
+            return { ...it, photoId: keepId };
+          }
+          if (!sp.manuallyEdited && !sp.locked && !sp.sourceSuggestionId) {
+            spModified = true;
+            return null;
+          }
+          return it;
+        })
+        .filter((it): it is NonNullable<typeof it> => Boolean(it));
+
+      if (!spModified) return sp;
+      changed = true;
+      return { ...sp, items: nextItems };
+    })
+    .filter((sp) => sp.items.length > 0 || sp.manuallyEdited || sp.locked || Boolean(sp.sourceSuggestionId))
+    .map((sp, idx) => ({ ...sp, index: idx }));
+
+  if (nextSpreads.length !== proj.spreads.length) changed = true;
+
+  if (!changed) return { project: proj, changed: false };
+  return {
+    project: {
+      ...proj,
+      selectedPhotoIds: nextSelected,
+      spreadGroups: nextSpreadGroups,
+      spreads: nextSpreads,
+    },
+    changed: true,
+  };
+}
+
 const FALLBACK_CROP: CropState = {
   x: 0,
   y: 0,
@@ -74,8 +191,14 @@ export default function App() {
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [defaultCss, setDefaultCss] = useState<string>('');
-  const [downloadsDir, setDownloadsDir] = useState<string>('');
+  const [saveDir, setSaveDir] = useState<string>('');
   const [activeSpreadIndex, setActiveSpreadIndex] = useState<number>(0);
+  const [studioJumpRequest, setStudioJumpRequest] = useState<{
+    spreadIndex: number;
+    itemId?: string;
+    nonce: number;
+  } | null>(null);
+  const jumpCounterRef = useRef(0);
 
   const [booting, setBooting] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -160,24 +283,40 @@ export default function App() {
           }
         }
 
+        const dupRes = await api.getDuplicates().catch(() => ({ groups: [] as DuplicateGroup[], totalDuplicatePhotos: 0 }));
+        if (!mounted) return;
+        const extraOnBoot = new Set<string>();
+        for (const grp of dupRes.groups) {
+          for (const id of grp.photoIds) {
+            if (id !== grp.keepPhotoId) extraOnBoot.add(id);
+          }
+        }
+
         setLibrary(activeLib);
         setDefaultCss(projData.defaultCss);
-        if (projData.downloadsDir) setDownloadsDir(projData.downloadsDir);
+        if (projData.saveDir) {
+          setSaveDir(projData.saveDir);
+        }
 
         const onlineIds = Object.values(activeLib.photos)
-          .filter((p) => p.status === 'online')
+          .filter((p) => p.status === 'online' && !p.isBackgroundTexture && !extraOnBoot.has(p.id))
           .map((p) => p.id);
 
         if (loadedProjects.length > 0) {
-          const validIdSet = new Set(Object.keys(activeLib.photos));
+          const validIdSet = new Set(
+            Object.values(activeLib.photos)
+              .filter((p) => !p.isBackgroundTexture)
+              .map((p) => p.id)
+          );
           const cleanedProjects = loadedProjects.map((p, idx) => {
             const cleanedSelected = p.selectedPhotoIds.filter((id) => validIdSet.has(id));
-            if (idx === 0 && cleanedSelected.length === 0 && onlineIds.length > 0) {
-              return { ...p, selectedPhotoIds: onlineIds };
-            }
-            return cleanedSelected.length !== p.selectedPhotoIds.length
-              ? { ...p, selectedPhotoIds: cleanedSelected }
-              : p;
+            const baseProj =
+              idx === 0 && cleanedSelected.length === 0 && onlineIds.length > 0
+                ? { ...p, selectedPhotoIds: onlineIds }
+                : cleanedSelected.length !== p.selectedPhotoIds.length
+                ? { ...p, selectedPhotoIds: cleanedSelected }
+                : p;
+            return deduplicateProjectPhotos(baseProj, dupRes.groups).project;
           });
           setProjects(cleanedProjects);
           setActiveProjectId(cleanedProjects[0].id);
@@ -226,23 +365,48 @@ export default function App() {
   }, []);
 
   const includeNewlyScannedPhotos = useCallback(
-    (prevPhotoIds: Set<string>, nextLib: LibraryDatabase) => {
+    async (prevPhotoIds: Set<string>, nextLib: LibraryDatabase) => {
       if (!activeProject) return;
-      const onlinePhotos = Object.values(nextLib.photos).filter((p) => p.status === 'online');
+      const dupRes = await api
+        .getDuplicates()
+        .catch(() => ({ groups: [] as DuplicateGroup[], totalDuplicatePhotos: 0 }));
+
+      const currentSet = new Set(activeProject.selectedPhotoIds);
+      const extraIds = new Set<string>();
+      for (const grp of dupRes.groups) {
+        let keepId = grp.keepPhotoId;
+        if (currentSet.size > 0 && !currentSet.has(keepId)) {
+          const picked = grp.photoIds.find((id) => currentSet.has(id));
+          if (picked) keepId = picked;
+        }
+        for (const id of grp.photoIds) {
+          if (id !== keepId) extraIds.add(id);
+        }
+      }
+
+      const onlinePhotos = Object.values(nextLib.photos).filter(
+        (p) => p.status === 'online' && !p.isBackgroundTexture && !extraIds.has(p.id)
+      );
       const newlyDiscoveredIds = onlinePhotos
         .filter((p) => !prevPhotoIds.has(p.id))
         .map((p) => p.id);
 
+      let candidateProj = activeProject;
       if (activeProject.selectedPhotoIds.length === 0) {
         const allOnline = onlinePhotos.map((p) => p.id);
         if (allOnline.length > 0) {
-          persistProjectUpdate({ ...activeProject, selectedPhotoIds: allOnline });
+          candidateProj = { ...activeProject, selectedPhotoIds: allOnline };
         }
       } else if (newlyDiscoveredIds.length > 0) {
         const merged = Array.from(
           new Set([...activeProject.selectedPhotoIds, ...newlyDiscoveredIds])
         );
-        persistProjectUpdate({ ...activeProject, selectedPhotoIds: merged });
+        candidateProj = { ...activeProject, selectedPhotoIds: merged };
+      }
+
+      const deduped = deduplicateProjectPhotos(candidateProj, dupRes.groups);
+      if (deduped.project !== activeProject || deduped.changed) {
+        persistProjectUpdate(deduped.project);
       }
     },
     [activeProject, persistProjectUpdate]
@@ -255,7 +419,7 @@ export default function App() {
     if (res.ambiguousCount > 0 || res.missingCount > 0) {
       setRelocationOpen(true);
     }
-    includeNewlyScannedPhotos(prevIds, res.library);
+    await includeNewlyScannedPhotos(prevIds, res.library);
   };
 
   const handleRescanRoot = async (rootId: string) => {
@@ -266,7 +430,7 @@ export default function App() {
     if (res.ambiguousCount > 0 || res.missingCount > 0) {
       setRelocationOpen(true);
     }
-    includeNewlyScannedPhotos(prevIds, res.library);
+    await includeNewlyScannedPhotos(prevIds, res.library);
   };
 
   const handleRemoveRoot = async (rootId: string) => {
@@ -421,7 +585,7 @@ export default function App() {
     }
   };
 
-  const handleRefreshDownloadsProjects = async () => {
+  const handleRefreshSavedProjects = async () => {
     setRefreshingProjects(true);
     try {
       await flushPendingSave();
@@ -445,7 +609,12 @@ export default function App() {
     await flushPendingSave();
     const title = `VibeBook ${projects.length + 1}`;
     const onlineIds = Object.values(library.photos)
-      .filter((p) => p.status === 'online' && p.rootFolderId !== 'root_test_project')
+      .filter(
+        (p) =>
+          p.status === 'online' &&
+          !p.isBackgroundTexture &&
+          p.rootFolderId !== 'root_test_project'
+      )
       .map((p) => p.id);
     const created = await api.createProject(title, onlineIds);
     setProjects((prev) => [created, ...prev]);
@@ -468,7 +637,8 @@ export default function App() {
 
   const handleGenerateProposal = async (
     editorialStyle: EditorialStyle = 'chronological',
-    customDirectionNote?: string
+    customDirectionNote?: string,
+    options?: { excludePhotoIds?: string[] }
   ) => {
     if (!activeProject) throw new Error('No active project');
     await flushPendingSave();
@@ -476,6 +646,7 @@ export default function App() {
     const res = await api.generateLayout(activeProject.id, {
       editorialStyle,
       customDirectionNote,
+      excludePhotoIds: options?.excludePhotoIds,
     });
     setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)));
     return { proposal: res.proposal, suggestions: res.suggestions, project: res.project };
@@ -573,6 +744,9 @@ export default function App() {
   };
 
   const switchTab = async (tab: WorkspaceTab) => {
+    if (tab !== 'studio') {
+      setStudioJumpRequest(null);
+    }
     if (tab === 'print') {
       await flushPendingSave();
     }
@@ -594,8 +768,8 @@ export default function App() {
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F6F5] text-[#111113]">
       {/* 3-Zone Top Bar Contract */}
       <header className={`flex h-14 shrink-0 items-center justify-between gap-6 border-b px-6 transition-colors ${headerColorClass}`}>
-        {/* Zone 1: Brand Wordmark + Features tab directly next to it on the left */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 1: Brand Wordmark */}
+        <div className="flex flex-1 items-center justify-start min-w-0">
           <a
             href="#archive"
             onClick={(e) => {
@@ -609,28 +783,17 @@ export default function App() {
               {APP_VERSION}
             </span>
           </a>
-          <span className="h-4 w-px bg-[#E4E4E7]" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={() => switchTab('features')}
-            className={`border-b-2 px-1 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'features'
-                ? 'border-[#111113] text-[#111113]'
-                : 'border-transparent text-[#52525B] hover:text-[#111113]'
-            }`}
-          >
-            Features
-          </button>
         </div>
 
-        {/* Zone 2: 4 Numbered Workflow Steps */}
-        <nav className="flex items-center gap-7 text-sm font-medium">
+        {/* Zone 2: 5 Numbered Workflow Steps (Centered) */}
+        <nav className="flex items-center justify-center gap-6 text-sm font-medium shrink-0">
           {(
             [
               ['archive', '1. Photos'],
               ['sequence', '2. Layout & Ideas'],
-              ['studio', '3. Edit Pages'],
-              ['print', '4. Print PDF'],
+              ['settings', '3. All Pages'],
+              ['studio', '4. Edit Pages'],
+              ['print', '5. Print PDF'],
             ] as Array<[WorkspaceTab, string]>
           ).map(([tab, label]) => (
             <button
@@ -648,23 +811,27 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Features Tab (Right) */}
+        <div className="flex flex-1 items-center justify-end min-w-0">
           <button
             type="button"
-            onClick={() => switchTab('print')}
-            className="rounded-md bg-[#111113] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#27272A] whitespace-nowrap shrink-0"
+            onClick={() => switchTab('features')}
+            className={`border-b-2 px-1 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'features'
+                ? 'border-[#111113] text-[#111113]'
+                : 'border-transparent text-[#52525B] hover:text-[#111113]'
+            }`}
           >
-            Export PDF
+            Features
           </button>
         </div>
       </header>
 
-      {/* Secondary Project Bar — selects directly from single save files in Downloads */}
+      {/* Secondary Project Bar — selects directly from single save files in the project root folder */}
       {activeProject && activeTab !== 'features' && (
         <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#E4E4E7] bg-[#FAFAFA] px-6 text-xs">
           <div className="flex items-center gap-2.5">
-            <span className="text-[#52525B] whitespace-nowrap">Book File (Downloads)</span>
+            <span className="text-[#52525B] whitespace-nowrap">Book File (Project Root)</span>
             <select
               value={activeProject.id}
               onChange={(e) => void handleSelectProject(e.target.value)}
@@ -683,9 +850,9 @@ export default function App() {
             </select>
             <button
               type="button"
-              onClick={() => void handleRefreshDownloadsProjects()}
+              onClick={() => void handleRefreshSavedProjects()}
               disabled={refreshingProjects}
-              title="Refresh list from save files in your Downloads folder"
+              title="Refresh list from save files in the project root folder"
               className="rounded border border-[#E4E4E7] bg-white p-1 text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#111113] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshingProjects ? 'animate-spin' : ''}`} />
@@ -721,7 +888,7 @@ export default function App() {
               title={
                 activeProject.autosavePath
                   ? `Saved automatically on disk: ${activeProject.autosavePath} (click to save immediately)`
-                  : `Saves automatically in ${downloadsDir || 'Downloads'} (click to save immediately)`
+                  : `Saves automatically in ${saveDir || 'the project root folder'} (click to save immediately)`
               }
               className="hover:text-[#111113] truncate max-w-[290px]"
             >
@@ -740,7 +907,7 @@ export default function App() {
             <a
               href={`/api/projects/${encodeURIComponent(activeProject.id)}/download`}
               download
-              title={`Download a copy of this save file (${downloadsDir ? `also saved in ${downloadsDir}` : 'to browser Downloads'})`}
+              title={`Download a copy of this save file (${saveDir ? `also saved in ${saveDir}` : 'also saved in the project root folder'})`}
               className="flex items-center gap-1 rounded border border-[#E4E4E7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#111113] hover:bg-[#F4F4F5] whitespace-nowrap shrink-0"
             >
               <Download className="h-3 w-3" />
@@ -793,6 +960,19 @@ export default function App() {
             photosMap={library.photos}
             onUpdateProject={persistProjectUpdate}
             onGenerateProposal={handleGenerateProposal}
+            onGoToSettings={() => switchTab('settings')}
+            onGoToStudio={() => {
+              setActiveSpreadIndex(0);
+              setActiveTab('studio');
+            }}
+          />
+        )}
+
+        {activeTab === 'settings' && activeProject && (
+          <BookSettingsView
+            project={activeProject}
+            photosMap={library.photos}
+            onUpdateProject={persistProjectUpdate}
             onGoToStudio={() => {
               setActiveSpreadIndex(0);
               setActiveTab('studio');
@@ -806,6 +986,7 @@ export default function App() {
             defaultCss={defaultCss}
             photosMap={library.photos}
             activeSpreadIndex={activeSpreadIndex}
+            jumpRequest={studioJumpRequest}
             onChangeSpreadIndex={setActiveSpreadIndex}
             onUpdateProject={persistProjectUpdate}
             onUpdatePhotoMeta={handleUpdatePhotoMeta}
@@ -820,6 +1001,7 @@ export default function App() {
               });
             }}
             onRegenerateSpread={handleRegenerateSpread}
+            onGoToGlobalSettings={() => switchTab('settings')}
             onGoToPrint={() => switchTab('print')}
           />
         )}
@@ -828,8 +1010,14 @@ export default function App() {
           <PrintExportView
             project={activeProject}
             photosMap={library.photos}
-            onJumpToSpread={(spreadIndex) => {
+            onJumpToSpread={(spreadIndex, itemId) => {
+              jumpCounterRef.current += 1;
               setActiveSpreadIndex(spreadIndex);
+              setStudioJumpRequest({
+                spreadIndex,
+                itemId,
+                nonce: jumpCounterRef.current,
+              });
               setActiveTab('studio');
             }}
           />

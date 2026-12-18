@@ -29,6 +29,8 @@ const SAMPLE_PRIORITIES: Record<string, { priority: PhotoPriority; favourite: bo
   '01_coast_sunrise_horizon.jpg': { priority: 'hero', favourite: true },
   '02_coast_cliff_waves.jpg': { priority: 'favourite', favourite: true },
   '05_alpine_ridge_sunset.jpg': { priority: 'favourite', favourite: true },
+  '09_portrait_fisherman_pier.jpg': { priority: 'favourite', favourite: true },
+  '13_candid_golden_dinner.jpg': { priority: 'favourite', favourite: true },
 };
 
 async function walkSampleJpegs(dir: string): Promise<string[]> {
@@ -113,6 +115,7 @@ export async function buildSampleLibrarySnapshot(): Promise<LibraryDatabase | nu
       dominantColors: pixels.dominantColors,
       colorTemperature: pixels.colorTemperature,
       avgLuminance: pixels.avgLuminance,
+      visualBusyness: pixels.visualBusyness,
       exif: {},
       sortTimestamp: sortTs,
       favourite: mark.favourite,
@@ -142,10 +145,16 @@ export async function ensureSampleTestProjectSeeded(): Promise<BookProject | nul
   const sampleDir = getSamplePhotosDir();
   if (!fs.existsSync(sampleDir)) return null;
 
+  const snapshot = await buildSampleLibrarySnapshot();
+  if (!snapshot) return null;
+
   const existing = loadProjectBundle(TEST_PROJECT_ID);
   if (existing) {
-    // Ensure thumbnails exist cleanly on disk for fast previewing
-    for (const ph of Object.values(existing.librarySnapshot?.photos ?? {})) {
+    const existingSnapPhotos = existing.librarySnapshot?.photos ?? {};
+    const newPhotos = Object.values(snapshot.photos).filter((ph) => !existingSnapPhotos[ph.id]);
+
+    // Ensure thumbnails exist cleanly on disk for all sample photos
+    for (const ph of Object.values({ ...existingSnapPhotos, ...snapshot.photos })) {
       const localAbs = ph.relativePath ? path.join(sampleDir, ph.relativePath) : ph.absolutePath;
       const thumbPath = path.join(THUMBS_DIR, `${ph.id}.jpg`);
       if (fs.existsSync(localAbs) && !fs.existsSync(thumbPath)) {
@@ -156,11 +165,140 @@ export async function ensureSampleTestProjectSeeded(): Promise<BookProject | nul
         }
       }
     }
-    return existing.project;
-  }
 
-  const snapshot = await buildSampleLibrarySnapshot();
-  if (!snapshot) return null;
+    let backfilledBusyness = false;
+    const updatedSnapPhotos: LibraryDatabase['photos'] = { ...existingSnapPhotos };
+    for (const [pid, snapPh] of Object.entries(snapshot.photos)) {
+      if (updatedSnapPhotos[pid] && typeof updatedSnapPhotos[pid].visualBusyness !== 'number') {
+        updatedSnapPhotos[pid] = {
+          ...updatedSnapPhotos[pid],
+          visualBusyness: snapPh.visualBusyness,
+        };
+        backfilledBusyness = true;
+      }
+    }
+
+    let migratedBorderDefaults = false;
+    let projectToReturn = existing.project;
+    if (
+      (existing.project.globalDesign.frameWidthPx === 8 &&
+        existing.project.globalDesign.cornerRadiusPx === 0) ||
+      (existing.project.globalDesign.frameWidthPx === 2 &&
+        (existing.project.globalDesign.cornerRadiusPx === 5 ||
+          existing.project.globalDesign.cornerRadiusPx === 6))
+    ) {
+      migratedBorderDefaults = true;
+      projectToReturn = {
+        ...projectToReturn,
+        globalDesign: {
+          ...projectToReturn.globalDesign,
+          frameWidthPx: 4,
+          cornerRadiusPx: 6,
+          frameColor:
+            projectToReturn.globalDesign.frameColor.toUpperCase() === '#FFFFFF' &&
+            projectToReturn.globalDesign.backgroundColor.toUpperCase() === '#FFFFFF'
+              ? '#18181B'
+              : projectToReturn.globalDesign.frameColor,
+        },
+        suggestions: (projectToReturn.suggestions || []).map((sug) =>
+          sug.category === 'colored-border'
+            ? {
+                ...sug,
+                spread: {
+                  ...sug.spread,
+                  items: sug.spread.items.map((it) => {
+                    if (!it.frameOverride) return it;
+                    const { radiusPx: _removed, ...restOv } = it.frameOverride;
+                    return {
+                      ...it,
+                      frameOverride: {
+                        ...restOv,
+                        widthPx: 4,
+                      },
+                    };
+                  }),
+                },
+              }
+            : sug
+        ),
+      };
+    }
+
+    if (newPhotos.length === 0) {
+      if (backfilledBusyness || migratedBorderDefaults) {
+        return saveProject(
+          projectToReturn,
+          {
+            version: existing.librarySnapshot?.version ?? 1,
+            rootFolders: existing.librarySnapshot?.rootFolders ?? snapshot.rootFolders,
+            photos: updatedSnapPhotos,
+          },
+          { preserveUpdatedAt: existing.project.updatedAt }
+        );
+      }
+      return projectToReturn;
+    }
+
+    const mergedPhotos: LibraryDatabase['photos'] = {
+      ...updatedSnapPhotos,
+    };
+    for (const ph of newPhotos) {
+      mergedPhotos[ph.id] = ph;
+    }
+    const rainKey = 'ph_test_04_street_photography_11_street_rain_cobblestone';
+    if (mergedPhotos[rainKey] && snapshot.photos[rainKey] && !existing.project.spreads.some((sp) => sp.manuallyEdited)) {
+      mergedPhotos[rainKey] = {
+        ...mergedPhotos[rainKey],
+        priority: snapshot.photos[rainKey].priority,
+        favourite: snapshot.photos[rainKey].favourite,
+      };
+    }
+    const mergedRootFolders = (existing.librarySnapshot?.rootFolders ?? snapshot.rootFolders).map((r) =>
+      r.id === TEST_ROOT_ID
+        ? {
+            ...r,
+            path: sampleDir,
+            photoCount: Object.keys(mergedPhotos).length,
+            lastScannedAt: new Date().toISOString(),
+          }
+        : r
+    );
+    const mergedSnapshot: LibraryDatabase = {
+      version: existing.librarySnapshot?.version ?? 1,
+      rootFolders: mergedRootFolders.length > 0 ? mergedRootFolders : snapshot.rootFolders,
+      photos: mergedPhotos,
+    };
+
+    const mergedSelectedIds = Array.from(
+      new Set([...existing.project.selectedPhotoIds, ...newPhotos.map((p) => p.id)])
+    );
+    const hasManualEdits = existing.project.spreads.some((sp) => sp.manuallyEdited);
+    let updatedProject: BookProject = {
+      ...existing.project,
+      selectedPhotoIds: mergedSelectedIds,
+    };
+
+    if (!hasManualEdits) {
+      const selectedPhotos = mergedSelectedIds
+        .map((id) => mergedPhotos[id])
+        .filter((p): p is LibraryPhoto => Boolean(p));
+      const { proposal, suggestions } = generateBookLayoutProposal({
+        project: updatedProject,
+        photos: selectedPhotos,
+        editorialStyle: updatedProject.designGuidance?.editorialStyle ?? 'chronological',
+      });
+      updatedProject = {
+        ...updatedProject,
+        proposals: [proposal],
+        suggestions,
+        spreads: proposal.spreads,
+      };
+    }
+
+    return saveProject(updatedProject, mergedSnapshot, {
+      preserveUpdatedAt: existing.project.updatedAt,
+    });
+  }
 
   const samplePhotos = Object.values(snapshot.photos);
   const sampleIds = samplePhotos.map((p) => p.id);

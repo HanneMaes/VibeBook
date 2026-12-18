@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -7,43 +6,28 @@ import type {
   CropState,
   LibraryDatabase,
 } from '../src/types/studio.ts';
+import { getDefaultPageDateSettings } from '../src/lib/pageDates.ts';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 export const THUMBS_DIR = path.join(DATA_DIR, 'cache', 'thumbs');
 export const LIBRARY_FILE = path.join(DATA_DIR, 'library.json');
 
-export function getDownloadsDir(): string {
-  if (process.env.VIBEBOOK_DOWNLOADS_DIR?.trim()) {
-    return path.resolve(process.env.VIBEBOOK_DOWNLOADS_DIR.trim());
-  }
-  if (process.env.XDG_DOWNLOAD_DIR?.trim()) {
-    return path.resolve(process.env.XDG_DOWNLOAD_DIR.trim());
-  }
+const IGNORED_ROOT_JSON_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'metadata.json',
+  'components.json',
+  'firebase-blueprint.json',
+  'firebase-applet-config.json',
+]);
 
-  const home = os.homedir();
-  const userDirsFile = path.join(home, '.config', 'user-dirs.dirs');
-  try {
-    if (fs.existsSync(userDirsFile)) {
-      const content = fs.readFileSync(userDirsFile, 'utf8');
-      const match = content.match(/^\s*XDG_DOWNLOAD_DIR\s*=\s*"?([^"\r\n]+)"?/m);
-      if (match && match[1]) {
-        const expanded = match[1].replace(/^\$HOME\b/, home).replace(/^~\b/, home).trim();
-        if (expanded) {
-          return path.resolve(expanded);
-        }
-      }
-    }
-  } catch {
-    // fallback below
+export function getProjectSaveDir(): string {
+  if (process.env.VIBEBOOK_SAVE_DIR?.trim()) {
+    return path.resolve(process.env.VIBEBOOK_SAVE_DIR.trim());
   }
-
-  const downloadsCandidate = path.join(home, 'Downloads');
-  const singularCandidate = path.join(home, 'Download');
-  if (!fs.existsSync(downloadsCandidate) && fs.existsSync(singularCandidate)) {
-    return singularCandidate;
-  }
-  return downloadsCandidate;
+  return path.resolve(process.cwd());
 }
 
 function slugifyTitle(title: string): string {
@@ -56,8 +40,8 @@ function slugifyTitle(title: string): string {
   );
 }
 
-export function getDownloadsAutosavePath(title: string): string {
-  return path.join(getDownloadsDir(), `${slugifyTitle(title)}-vibebook.json`);
+export function getProjectAutosavePath(title: string): string {
+  return path.join(getProjectSaveDir(), `${slugifyTitle(title)}-vibebook.json`);
 }
 
 export interface SavedBookBundle extends BookProject {
@@ -137,9 +121,9 @@ export function ensureDirectories(): void {
   fs.mkdirSync(THUMBS_DIR, { recursive: true });
 }
 
-function ensureDownloadsDirectory(): string | null {
+function ensureProjectSaveDirectory(): string | null {
   try {
-    const dir = getDownloadsDir();
+    const dir = getProjectSaveDir();
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   } catch {
@@ -176,10 +160,23 @@ export function loadLibrary(): LibraryDatabase {
         .map((r) => r.id)
     );
     const rootFolders = rawRoots.filter((r) => !removedRootIds.has(r.id));
+    const rootById = new Map(rootFolders.map((r) => [r.id, r]));
     const photos: LibraryDatabase['photos'] = {};
     for (const [id, ph] of Object.entries(parsed.photos ?? {})) {
       if (!removedRootIds.has(ph.rootFolderId)) {
-        photos[id] = ph;
+        const rootPath = rootById.get(ph.rootFolderId)?.path;
+        const folderParts = (ph.relativePath || '')
+          .split(/[\\/]/)
+          .filter(Boolean)
+          .slice(0, -1);
+        const inBgDir =
+          folderParts.some((seg) => seg.toUpperCase() === 'BG') ||
+          Boolean(rootPath && path.basename(path.resolve(rootPath)).toUpperCase() === 'BG');
+        photos[id] = inBgDir
+          ? { ...ph, isBackgroundTexture: true }
+          : ph.isBackgroundTexture
+          ? { ...ph, isBackgroundTexture: undefined }
+          : ph;
       }
     }
     const db: LibraryDatabase = {
@@ -231,6 +228,7 @@ function stripBundleToProject(bundle: SavedBookBundle, sourcePath?: string): Boo
 
 function tryReadVibeBookFile(filePath: string): { bundle: SavedBookBundle; filePath: string } | null {
   try {
+    if (IGNORED_ROOT_JSON_FILES.has(path.basename(filePath))) return null;
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size > 80 * 1024 * 1024) return null;
     const raw = fs.readFileSync(filePath, 'utf8');
@@ -263,21 +261,23 @@ function scanAllSavedBundles(): Array<{ bundle: SavedBookBundle; filePath: strin
     }
   };
 
-  // 1. Primary source: ALL VibeBook save files in the user's Downloads folder
-  const downloadsDir = ensureDownloadsDirectory();
-  if (downloadsDir && fs.existsSync(downloadsDir)) {
+  // Primary source: ALL VibeBook save files in the project root folder
+  const saveDir = ensureProjectSaveDirectory();
+  if (saveDir && fs.existsSync(saveDir)) {
     try {
-      const files = fs.readdirSync(downloadsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'));
+      const files = fs
+        .readdirSync(saveDir)
+        .filter((f) => f.endsWith('.json') && !f.endsWith('.tmp') && !IGNORED_ROOT_JSON_FILES.has(f));
       for (const f of files) {
-        const parsed = tryReadVibeBookFile(path.join(downloadsDir, f));
+        const parsed = tryReadVibeBookFile(path.join(saveDir, f));
         if (parsed) consider(parsed);
       }
     } catch {
-      // ignore Downloads read issues
+      // ignore project root read issues
     }
   }
 
-  // 2. Migrate any legacy projects from data/projects/ into Downloads cleanly
+  // 3. Migrate any legacy projects from data/projects/ into the project root folder cleanly
   ensureDirectories();
   try {
     const legacyFiles = fs.readdirSync(PROJECTS_DIR).filter((f) => f.endsWith('.json'));
@@ -286,8 +286,8 @@ function scanAllSavedBundles(): Array<{ bundle: SavedBookBundle; filePath: strin
       const parsed = tryReadVibeBookFile(full);
       if (!parsed) continue;
       if (!byId.has(parsed.bundle.id)) {
-        if (downloadsDir) {
-          const targetPath = resolveDownloadsTargetPath(parsed.bundle.title, parsed.bundle.id, downloadsDir);
+        if (saveDir) {
+          const targetPath = resolveProjectSaveTargetPath(parsed.bundle.title, parsed.bundle.id, saveDir);
           const db = loadLibrary();
           const hydrated: SavedBookBundle = {
             ...stripBundleToProject(parsed.bundle, targetPath),
@@ -304,8 +304,8 @@ function scanAllSavedBundles(): Array<{ bundle: SavedBookBundle; filePath: strin
         } else {
           consider(parsed);
         }
-      } else if (downloadsDir) {
-        // Already in Downloads; remove duplicate copy in data/projects/
+      } else if (saveDir) {
+        // Already loaded from primary/legacy save folder; remove duplicate copy in data/projects/
         try {
           fs.unlinkSync(full);
         } catch {
@@ -322,23 +322,25 @@ function scanAllSavedBundles(): Array<{ bundle: SavedBookBundle; filePath: strin
   );
 }
 
-function resolveDownloadsTargetPath(title: string, projectId: string, downloadsDir: string): string {
+function resolveProjectSaveTargetPath(title: string, projectId: string, saveDir: string): string {
   const baseSlug = slugifyTitle(title);
-  const candidate = path.join(downloadsDir, `${baseSlug}-vibebook.json`);
+  const candidate = path.join(saveDir, `${baseSlug}-vibebook.json`);
   if (fs.existsSync(candidate)) {
     const existing = tryReadVibeBookFile(candidate);
     if (existing && existing.bundle.id !== projectId) {
-      return path.join(downloadsDir, `${baseSlug}-${projectId.slice(-4)}-vibebook.json`);
+      return path.join(saveDir, `${baseSlug}-${projectId.slice(-4)}-vibebook.json`);
     }
   }
   return candidate;
 }
 
-function cleanupOtherFilesForProject(projectId: string, keepFilePath: string, downloadsDir: string): void {
+function cleanupOtherFilesForProject(projectId: string, keepFilePath: string, saveDir: string): void {
   try {
-    const files = fs.readdirSync(downloadsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'));
+    const files = fs
+      .readdirSync(saveDir)
+      .filter((f) => f.endsWith('.json') && !f.endsWith('.tmp') && !IGNORED_ROOT_JSON_FILES.has(f));
     for (const f of files) {
-      const full = path.join(downloadsDir, f);
+      const full = path.join(saveDir, f);
       if (path.resolve(full) === path.resolve(keepFilePath)) continue;
       const parsed = tryReadVibeBookFile(full);
       if (parsed && parsed.bundle.id === projectId) {
@@ -391,9 +393,9 @@ export function saveProject(
     throw new Error('Invalid project ID');
   }
   ensureDirectories();
-  const downloadsDir = ensureDownloadsDirectory();
-  const targetPath = downloadsDir
-    ? resolveDownloadsTargetPath(project.title, project.id, downloadsDir)
+  const saveDir = ensureProjectSaveDirectory();
+  const targetPath = saveDir
+    ? resolveProjectSaveTargetPath(project.title, project.id, saveDir)
     : path.join(PROJECTS_DIR, `${project.id}.json`);
 
   const currentDb = overrideLibrary ?? loadLibrary();
@@ -440,18 +442,19 @@ export function saveProject(
 
   writeJsonAtomic(targetPath, singleFileBundle);
 
-  if (downloadsDir) {
-    cleanupOtherFilesForProject(updated.id, targetPath, downloadsDir);
+  if (saveDir) {
+    cleanupOtherFilesForProject(updated.id, targetPath, saveDir);
   }
 
   return updated;
 }
 
 export function syncLibrarySnapshotToSavedProjects(db: LibraryDatabase): void {
-  const downloadsDir = ensureDownloadsDirectory();
-  if (!downloadsDir) return;
+  const saveDir = ensureProjectSaveDirectory();
+  if (!saveDir) return;
   const hasTestRoot = db.rootFolders.some((r) => r.id === 'root_test_project');
   for (const { bundle, filePath } of scanAllSavedBundles()) {
+    if (path.resolve(path.dirname(filePath)) !== path.resolve(saveDir)) continue;
     try {
       if (bundle.id === 'proj_test_project') {
         if (!hasTestRoot) continue;
@@ -498,7 +501,7 @@ export function syncLibrarySnapshotToSavedProjects(db: LibraryDatabase): void {
   }
 }
 
-export function activateProjectFromDownloads(projectId: string): {
+export function activateProjectFromSaveDir(projectId: string): {
   project: BookProject;
   library: LibraryDatabase;
 } | null {
@@ -525,9 +528,16 @@ export function activateProjectFromDownloads(projectId: string): {
           existingRootIds.add(root.id);
           existingRootPaths.add(resolvedRootPath);
           dbChanged = true;
-        } else if (path.resolve(existingTestRoot.path) !== resolvedRootPath) {
-          existingTestRoot.path = resolvedRootPath;
-          dbChanged = true;
+        } else {
+          if (path.resolve(existingTestRoot.path) !== resolvedRootPath) {
+            existingTestRoot.path = resolvedRootPath;
+            dbChanged = true;
+          }
+          if (existingTestRoot.photoCount !== root.photoCount) {
+            existingTestRoot.photoCount = root.photoCount;
+            existingTestRoot.lastScannedAt = root.lastScannedAt;
+            dbChanged = true;
+          }
         }
         continue;
       }
@@ -588,12 +598,14 @@ export function activateProjectFromDownloads(projectId: string): {
 export function deleteProject(projectId: string): boolean {
   if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) return false;
   let removed = false;
-  const downloadsDir = ensureDownloadsDirectory();
-  if (downloadsDir && fs.existsSync(downloadsDir)) {
+  const saveDir = ensureProjectSaveDirectory();
+  if (saveDir && fs.existsSync(saveDir)) {
     try {
-      const files = fs.readdirSync(downloadsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'));
+      const files = fs
+        .readdirSync(saveDir)
+        .filter((f) => f.endsWith('.json') && !f.endsWith('.tmp') && !IGNORED_ROOT_JSON_FILES.has(f));
       for (const f of files) {
-        const full = path.join(downloadsDir, f);
+        const full = path.join(saveDir, f);
         const parsed = tryReadVibeBookFile(full);
         if (parsed && parsed.bundle.id === projectId) {
           fs.unlinkSync(full);
@@ -649,12 +661,13 @@ export function createDefaultProject(title = 'Untitled VibeBook', selectedPhotoI
       backgroundColor: '#FFFFFF',
       textColor: '#111113',
       frameEnabled: false,
-      frameWidthPx: 8,
-      frameColor: '#FFFFFF',
+      frameWidthPx: 4,
+      frameColor: '#18181B',
       gapMm: 8,
       marginMm: 18,
-      cornerRadiusPx: 0,
+      cornerRadiusPx: 6,
       visualStylePreset: 'archival-white',
+      pageDate: getDefaultPageDateSettings(),
     },
     customCss: DEFAULT_BOOK_CSS,
     spreads: [

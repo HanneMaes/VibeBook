@@ -43,7 +43,7 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
       'Dedicated Spread, Favourite (Star), and Include-in-Book buttons directly on every photo card',
       'Persistent Standard, Favourite (solo page), and Spreads (2-page spread) priority markers reusable across every book',
       'Reusable photograph-level editorial notes stored independently from project files',
-      'Auto-saves every edit into a portable <book-name>-vibebook.json file in your Downloads folder (plus one-click Save File download)',
+      'Auto-saves every edit into a portable <book-name>-vibebook.json file in the project root folder (plus one-click Save File download)',
       'Non-destructive 90° left/right rotation and automatic EXIF upright orientation correction',
       'Filter by folder, favourites, spreads, book inclusion, or unresolved file paths',
       'Sort by folder + chronology, chronological timestamp, luminance, or aspect ratio',
@@ -128,7 +128,7 @@ const FEATURE_CHAPTERS: FeatureChapter[] = [
     workspaceLabel: 'Open Archive',
     targetTab: 'archive',
     summary:
-      'Every book autosaves as one portable *-vibebook.json file in your system Downloads folder (respecting Linux XDG_DOWNLOAD_DIR) and can be downloaded anytime via Save File.',
+      'Every book autosaves as one portable *-vibebook.json file in the VibeBook project root folder and can be downloaded anytime via Save File.',
     capabilities: [
       'Book details & format: title, subtitle, author, page dimensions in millimetres, bleed, safe margins, and global visual style presets',
       'Spreads, pages & styling: full page sequence, photo coordinates and sizes, frame thickness/colour overrides, page background colours, blurred background sliders (blur, noise amount/scale, saturation), locks, captions, custom CSS, and saved layout suggestions',

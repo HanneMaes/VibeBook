@@ -53,6 +53,7 @@ export interface LibraryPhoto {
   dominantColors: string[];
   colorTemperature: ColorTemperature;
   avgLuminance: number;
+  visualBusyness?: number;
   exif: ExifMetadata;
   sortTimestamp: string;
   favourite: boolean;
@@ -61,6 +62,7 @@ export interface LibraryPhoto {
   status: PhotoStatus;
   userRotationDeg?: 0 | 90 | 180 | 270;
   thumbVersion?: number;
+  isBackgroundTexture?: boolean;
   candidateMatches?: CandidateMatch[];
 }
 
@@ -144,6 +146,42 @@ export type VisualStylePreset =
   | 'swiss-grid'
   | 'raw-bleed';
 
+export type PageDateFormat = 'long' | 'short' | 'numeric';
+export type PageDateFontFamily = 'sans' | 'serif' | 'serif-italic' | 'mono';
+export type PageDateBackdropMode = 'none' | 'box' | 'soft-tag';
+export type PageDateFullBleedMode = 'same' | 'hide' | 'custom';
+export type PageDateVerticalPosition = 'top' | 'bottom';
+
+export interface PageDateStyle {
+  format: PageDateFormat;
+  verticalPosition: PageDateVerticalPosition;
+  offsetVerticalMm: number;
+  offsetSideMm: number;
+  textColor: string;
+  fontSizePt: number;
+  fontFamily: PageDateFontFamily;
+  customFontFamily?: string;
+  customFontFileId?: string;
+  uppercase: boolean;
+  backdropMode: PageDateBackdropMode;
+  backgroundColor: string;
+  backgroundOpacity: number;
+  shadowEnabled: boolean;
+  shadowColor: string;
+  shadowOpacity: number;
+  shadowBlurPx: number;
+}
+
+export interface PageDateSettings {
+  enabled: boolean;
+  format?: PageDateFormat; // legacy fallback
+  offsetTopMm?: number; // legacy fallback
+  offsetSideMm?: number; // legacy fallback
+  standardStyle: PageDateStyle;
+  fullBleedMode: PageDateFullBleedMode;
+  fullBleedStyle: PageDateStyle;
+}
+
 export interface GlobalBookDesign {
   backgroundColor: string;
   textColor: string;
@@ -154,6 +192,7 @@ export interface GlobalBookDesign {
   marginMm: number;
   cornerRadiusPx: number;
   visualStylePreset: VisualStylePreset;
+  pageDate?: PageDateSettings;
 }
 
 export interface SpreadPhotoItem {
@@ -193,6 +232,10 @@ export interface PageDesignOverride {
   backgroundColor?: string;
   marginMm?: number;
   gapMm?: number;
+  frameEnabled?: boolean;
+  frameWidthPx?: number;
+  frameColor?: string;
+  cornerRadiusPx?: number;
   cssClass?: string;
   guidanceNote?: string;
 }
@@ -200,7 +243,8 @@ export interface PageDesignOverride {
 export interface BlurredBackgroundEffect {
   enabled: boolean;
   photoId: string;
-  blurAmount: number; // 0..80 px
+  blurEnabled?: boolean; // defaults to true if omitted; false = crisp unblurred background/texture
+  blurAmount: number; // 0..150 px
   noiseAmount: number; // 0..100 %
   noiseScale: number; // 0.5..4
   saturation: number; // 0..200 %
@@ -229,6 +273,7 @@ export type HighlightCategory =
   | 'full-bleed-single'
   | 'panoramic-crop'
   | 'blurred-background'
+  | 'texture-background'
   | 'tinted-background'
   | 'colored-border'
   | 'color-relationships'
@@ -240,6 +285,7 @@ export type HighlightCategory =
 export interface LayoutSuggestion {
   id: string;
   category: HighlightCategory;
+  textureHarmony?: 'similar' | 'contrasting';
   title: string;
   reason: string;
   score: number; // 0..100 quality/fit score

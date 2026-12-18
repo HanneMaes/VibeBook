@@ -31,6 +31,14 @@ const SUPPORTED_EXTS = new Set([
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', '__MACOSX', '@eaDir']);
 
+export function isBgTexturePath(relativePath: string, rootPath?: string): boolean {
+  const relParts = relativePath.split(/[\\/]/).filter(Boolean);
+  const folderParts = relParts.slice(0, -1);
+  if (folderParts.some((seg) => seg.toUpperCase() === 'BG')) return true;
+  if (rootPath && path.basename(path.resolve(rootPath)).toUpperCase() === 'BG') return true;
+  return false;
+}
+
 async function walkImageFiles(dir: string): Promise<string[]> {
   const results: string[] = [];
   async function recurse(current: string): Promise<void> {
@@ -150,6 +158,7 @@ export async function analyzeImagePixels(
   dominantColors: string[];
   colorTemperature: ColorTemperature;
   avgLuminance: number;
+  visualBusyness: number;
 }> {
   const oriented = await readOrientedImageBuffer(filePath, userRotationDeg);
   const img = sharp(oriented.buffer, { failOn: 'none' });
@@ -242,6 +251,87 @@ export async function analyzeImagePixels(
 
   const avgLuminance = Math.round(((totalLum / Math.max(1, pixelCount)) / 255) * 100);
 
+  // Measure visual complexity / busyness (0 = calm/minimalist, 100 = very busy/detailed)
+  const sampleSize = 64;
+  const busyBuf = await img
+    .clone()
+    .resize(sampleSize, sampleSize, { fit: 'fill' })
+    .removeAlpha()
+    .raw()
+    .toBuffer();
+
+  let gradSum = 0;
+  let activeEdgePixels = 0;
+  let interiorPixels = 0;
+  const colorBins = new Map<number, number>();
+  const tileSums = new Float64Array(16);
+  const tileSqSums = new Float64Array(16);
+  const tileCounts = new Uint16Array(16);
+
+  for (let y = 0; y < sampleSize; y++) {
+    for (let x = 0; x < sampleSize; x++) {
+      const idx = (y * sampleSize + x) * 3;
+      const r = busyBuf[idx];
+      const g = busyBuf[idx + 1];
+      const b = busyBuf[idx + 2];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+      const binKey = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+      colorBins.set(binKey, (colorBins.get(binKey) || 0) + 1);
+
+      const tileIdx = Math.floor(y / 16) * 4 + Math.floor(x / 16);
+      tileSums[tileIdx] += lum;
+      tileSqSums[tileIdx] += lum * lum;
+      tileCounts[tileIdx] += 1;
+
+      if (x > 0 && x < sampleSize - 1 && y > 0 && y < sampleSize - 1) {
+        const leftIdx = (y * sampleSize + (x - 1)) * 3;
+        const rightIdx = (y * sampleSize + (x + 1)) * 3;
+        const upIdx = ((y - 1) * sampleSize + x) * 3;
+        const downIdx = ((y + 1) * sampleSize + x) * 3;
+
+        const gx =
+          (Math.abs(busyBuf[rightIdx] - busyBuf[leftIdx]) +
+            Math.abs(busyBuf[rightIdx + 1] - busyBuf[leftIdx + 1]) +
+            Math.abs(busyBuf[rightIdx + 2] - busyBuf[leftIdx + 2])) /
+          3;
+        const gy =
+          (Math.abs(busyBuf[downIdx] - busyBuf[upIdx]) +
+            Math.abs(busyBuf[downIdx + 1] - busyBuf[upIdx + 1]) +
+            Math.abs(busyBuf[downIdx + 2] - busyBuf[upIdx + 2])) /
+          3;
+        const grad = Math.hypot(gx, gy) / 2;
+        gradSum += grad;
+        if (grad > 19) activeEdgePixels += 1;
+        interiorPixels += 1;
+      }
+    }
+  }
+
+  const meanGrad = gradSum / Math.max(1, interiorPixels);
+  const activeEdgePct = activeEdgePixels / Math.max(1, interiorPixels);
+  let activeTiles = 0;
+  for (let t = 0; t < 16; t++) {
+    const cnt = tileCounts[t] || 1;
+    const mean = tileSums[t] / cnt;
+    const variance = Math.max(0, tileSqSums[t] / cnt - mean * mean);
+    if (Math.sqrt(variance) > 20) activeTiles += 1;
+  }
+  const minBinCount = sampleSize * sampleSize * 0.008;
+  let significantBins = 0;
+  for (const cnt of colorBins.values()) {
+    if (cnt >= minBinCount) significantBins += 1;
+  }
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const meanGradNorm = clamp01(meanGrad / 44);
+  const edgePctNorm = clamp01(activeEdgePct / 0.72);
+  const tileSpreadNorm = clamp01(activeTiles / 16);
+  const colorNorm = clamp01((significantBins - 3) / 32);
+  const visualBusyness = Math.round(
+    100 * (0.36 * edgePctNorm + 0.32 * meanGradNorm + 0.20 * tileSpreadNorm + 0.12 * colorNorm)
+  );
+
   return {
     width,
     height,
@@ -251,6 +341,7 @@ export async function analyzeImagePixels(
     dominantColors,
     colorTemperature,
     avgLuminance,
+    visualBusyness,
   };
 }
 
@@ -337,6 +428,7 @@ interface UnmatchedDiskFile {
   dominantColors: string[];
   colorTemperature: ColorTemperature;
   avgLuminance: number;
+  visualBusyness: number;
   exif: ExifMetadata;
   sortTimestamp: string;
 }
@@ -423,6 +515,7 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
         existing.dominantColors = pixels.dominantColors;
         existing.colorTemperature = pixels.colorTemperature;
         existing.avgLuminance = pixels.avgLuminance;
+        existing.visualBusyness = pixels.visualBusyness;
         existing.exif = exif;
         existing.userRotationDeg = userRot === 0 ? undefined : userRot;
         existing.thumbVersion = (existing.thumbVersion || 0) + 1;
@@ -431,6 +524,7 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
       existing.relativePath = rel;
       existing.folderPath = folderRel;
       existing.filename = path.basename(abs);
+      existing.isBackgroundTexture = isBgTexturePath(rel, resolvedRoot) ? true : undefined;
       existing.status = 'online';
       existing.candidateMatches = undefined;
     } else {
@@ -457,6 +551,7 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
         dominantColors: pixels.dominantColors,
         colorTemperature: pixels.colorTemperature,
         avgLuminance: pixels.avgLuminance,
+        visualBusyness: pixels.visualBusyness,
         exif,
         sortTimestamp: exif.dateTaken || new Date(stat.mtimeMs).toISOString(),
       });
@@ -482,6 +577,9 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
       missingPhoto.relativePath = target.relativePath;
       missingPhoto.folderPath = target.folderPath;
       missingPhoto.filename = target.filename;
+      missingPhoto.isBackgroundTexture = isBgTexturePath(target.relativePath, resolvedRoot)
+        ? true
+        : undefined;
       missingPhoto.mtimeMs = target.mtimeMs;
       missingPhoto.status = 'online';
       missingPhoto.candidateMatches = undefined;
@@ -571,12 +669,16 @@ export async function scanRootFolder(rootId: string): Promise<ScanSummary> {
       dominantColors: newFile.dominantColors,
       colorTemperature: newFile.colorTemperature,
       avgLuminance: newFile.avgLuminance,
+      visualBusyness: newFile.visualBusyness,
       exif: newFile.exif,
       sortTimestamp: newFile.sortTimestamp,
       favourite: false,
       priority: 'standard',
       userNotes: '',
       status: 'online',
+      isBackgroundTexture: isBgTexturePath(newFile.relativePath, resolvedRoot)
+        ? true
+        : undefined,
     };
     addedCount++;
   }
@@ -603,7 +705,9 @@ export function findLibraryDuplicates(db: LibraryDatabase): {
   groups: DuplicateGroup[];
   totalDuplicatePhotos: number;
 } {
-  const photos = Object.values(db.photos).filter((p) => p.status === 'online');
+  const photos = Object.values(db.photos).filter(
+    (p) => p.status === 'online' && !p.isBackgroundTexture
+  );
   const n = photos.length;
   if (n < 2) return { groups: [], totalDuplicatePhotos: 0 };
 
@@ -720,6 +824,38 @@ export function findLibraryDuplicates(db: LibraryDatabase): {
   return { groups, totalDuplicatePhotos };
 }
 
+export function deduplicateSelectionWithGroups(
+  db: LibraryDatabase,
+  selectedPhotoIds?: string[]
+): {
+  groups: DuplicateGroup[];
+  extraIds: Set<string>;
+  redirectToKeepMap: Map<string, string>;
+} {
+  const { groups } = findLibraryDuplicates(db);
+  const selectedSet = new Set(selectedPhotoIds || []);
+  const extraIds = new Set<string>();
+  const redirectToKeepMap = new Map<string, string>();
+
+  for (const group of groups) {
+    let chosenKeep = group.keepPhotoId;
+    if (selectedSet.size > 0 && !selectedSet.has(chosenKeep)) {
+      const selectedMember = group.photoIds.find((id) => selectedSet.has(id));
+      if (selectedMember) {
+        chosenKeep = selectedMember;
+      }
+    }
+    for (const id of group.photoIds) {
+      if (id !== chosenKeep) {
+        extraIds.add(id);
+        redirectToKeepMap.set(id, chosenKeep);
+      }
+    }
+  }
+
+  return { groups, extraIds, redirectToKeepMap };
+}
+
 export async function rotateLibraryPhoto90(
   photoId: string,
   deltaDeg: -90 | 90
@@ -747,6 +883,7 @@ export async function rotateLibraryPhoto90(
   photo.dominantColors = pixels.dominantColors;
   photo.colorTemperature = pixels.colorTemperature;
   photo.avgLuminance = pixels.avgLuminance;
+  photo.visualBusyness = pixels.visualBusyness;
   photo.thumbVersion = (photo.thumbVersion || 0) + 1;
   if (pixels.orientationCode && !photo.exif?.orientationCode) {
     photo.exif = { ...(photo.exif || {}), orientationCode: pixels.orientationCode };
@@ -810,6 +947,7 @@ export async function repairLibraryExifOrientations(): Promise<number> {
       photo.dominantColors = pixels.dominantColors;
       photo.colorTemperature = pixels.colorTemperature;
       photo.avgLuminance = pixels.avgLuminance;
+      photo.visualBusyness = pixels.visualBusyness;
       photo.thumbVersion = (photo.thumbVersion || 0) + 1;
       if (rawCode && rawCode >= 1 && rawCode <= 8) {
         photo.exif = { ...(photo.exif || {}), orientationCode: rawCode };
@@ -827,4 +965,38 @@ export async function repairLibraryExifOrientations(): Promise<number> {
   return repairedCount;
 }
 
+export async function ensurePhotosHaveBusyness(photos: LibraryPhoto[]): Promise<boolean> {
+  const missing = photos.filter(
+    (p) => typeof p.visualBusyness !== 'number' && p.status === 'online' && fs.existsSync(p.absolutePath)
+  );
+  if (missing.length === 0) return false;
+
+  const db = loadLibrary();
+  let updatedAny = false;
+
+  for (const ph of missing) {
+    try {
+      const thumbPath = path.join(THUMBS_DIR, `${ph.id}.jpg`);
+      const pixels = await analyzeImagePixels(
+        ph.absolutePath,
+        thumbPath,
+        !fs.existsSync(thumbPath),
+        normalizeUserRotationDeg(ph.userRotationDeg)
+      );
+      ph.visualBusyness = pixels.visualBusyness;
+      if (db.photos[ph.id]) {
+        db.photos[ph.id].visualBusyness = pixels.visualBusyness;
+        updatedAny = true;
+      }
+    } catch {
+      // ignore unreadable file
+    }
+  }
+
+  if (updatedAny) {
+    saveLibrary(db);
+    syncLibrarySnapshotToSavedProjects(db);
+  }
+  return updatedAny;
+}
 

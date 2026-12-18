@@ -29,6 +29,15 @@ export interface ScanResponse {
   library: LibraryDatabase;
 }
 
+export interface SystemFontSummary {
+  id: string;
+  family: string;
+  fullName: string;
+  style: string;
+  ext: 'ttf' | 'otf';
+  source: 'uploaded' | 'system';
+}
+
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -122,7 +131,11 @@ export const api = {
     );
   },
 
-  listProjects: async (): Promise<{ projects: BookProject[]; defaultCss: string; downloadsDir?: string }> => {
+  listProjects: async (): Promise<{
+    projects: BookProject[];
+    defaultCss: string;
+    saveDir?: string;
+  }> => {
     return handleJson(await fetch('/api/projects'));
   },
 
@@ -171,6 +184,7 @@ export const api = {
       customDirectionNote?: string;
       targetSpreadIndices?: number[];
       applySpreads?: boolean;
+      excludePhotoIds?: string[];
     }
   ): Promise<{ proposal: LayoutProposal; suggestions: LayoutSuggestion[]; project: BookProject }> => {
     return handleJson(
@@ -209,5 +223,25 @@ export const api = {
       throw new Error(msg);
     }
     return res.blob();
+  },
+
+  listFonts: async (): Promise<{ fonts: SystemFontSummary[] }> => {
+    return handleJson(await fetch('/api/fonts'));
+  },
+
+  uploadFont: async (payload: {
+    family: string;
+    fullName?: string;
+    style?: string;
+    ext?: 'ttf' | 'otf';
+    base64: string;
+  }): Promise<{ font: SystemFontSummary }> => {
+    return handleJson(
+      await fetch('/api/fonts/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+    );
   },
 };
